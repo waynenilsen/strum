@@ -1,0 +1,25 @@
+namespace strum.wire
+
+test "a query value is percent-encoded" {
+    assert enc("a b&c/é") == "a%20b%26c%2F%C3%A9"
+    assert enqueue("spotify:track:1").path == "/me/player/queue?uri=spotify%3Atrack%3A1"
+}
+
+test "play bodies have Spotify's shape" {
+    assert play("spotify:album:9", [], "spotify:track:1").body == r#"{"context_uri":"spotify:album:9","offset":{"uri":"spotify:track:1"}}"#
+    assert play("", ["a", "b"], "b").body == r#"{"uris":["a","b"],"offset":{"uri":"b"}}"#
+    assert play("spotify:album:9", [], "").body == r#"{"context_uri":"spotify:album:9"}"#
+    assert transfer("d1").body == r#"{"device_ids":["d1"],"play":true}"#
+}
+
+test "a player with nulls and unknown fields decodes" {
+    let p = std.json.decode<Player>(r#"{"device":{"id":null,"name":"spotifyd","is_active":true,"volume_percent":null},"repeat_state":"off","shuffle_state":false,"timestamp":1,"context":null,"progress_ms":null,"is_playing":true,"item":{"name":"T","uri":"u","duration_ms":1000,"artists":[{"name":"A"}],"album":{"name":"B","images":[{"url":"x","height":null,"width":300}]},"explicit":false}}"#)?
+    assert p.item is .Some(_)
+    let .Some(d) = p.device else { return }
+    assert d.name == "spotifyd"
+}
+
+test "playlist items accept both the old and the new key, and removed tracks" {
+    let e = std.json.decode<Entries>(r#"{"items":[{"track":{"name":"old"}},{"item":{"name":"new"}},{"track":null}]}"#)?
+    assert e.items.len() == 3
+}

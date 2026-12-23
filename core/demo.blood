@@ -1,0 +1,122 @@
+/// A made-up library for trying Strum without an account, and for its screenshots. The artists and
+/// songs don't exist, and the covers are drawn here.
+namespace strum
+
+const DEMO: [(str, str, str, u64); 12] = [
+    ("Low Tide Radio", "Marrow & Pine", "Harbour Lights", 214),
+    ("Paper Lanterns", "Marrow & Pine", "Harbour Lights", 187),
+    ("Every Window Lit", "Marrow & Pine", "Harbour Lights", 243),
+    ("Copper Wire", "Ode to Static", "Soft Machinery", 201),
+    ("Slow Elevator", "Ode to Static", "Soft Machinery", 268),
+    ("Night Bus, Upper Deck", "Ode to Static", "Soft Machinery", 232),
+    ("Saltgrass", "Juniper Vale", "Field Notes", 176),
+    ("Long Division", "Juniper Vale", "Field Notes", 205),
+    ("Weather for Two", "Juniper Vale", "Field Notes", 221),
+    ("Glasshouse", "The Second Moon", "Orbits", 254),
+    ("Perigee", "The Second Moon", "Orbits", 198),
+    ("Come Back Slowly", "The Second Moon", "Orbits", 289),
+]
+const MIXES: [(str, str); 6] = [
+    ("Sunday, Unhurried", "Playlist"), ("Kitchen Dancing", "Playlist"), ("Rain on the Skylight", "Playlist"),
+    ("Deep Work", "Playlist"), ("Drive Until It Clears", "Playlist"), ("First Coffee", "Playlist"),
+]
+
+pub fn demo_state() -> State {
+    let s = State { demo: true }
+    for i in 0..DEMO.len() {
+        let (title, artist, album, sec) = DEMO[i]
+        let song = Song { uri: "demo:${i}", title: title.clone(), artist: artist.clone(), album: album.clone(), art: "demo:${i / 3}", ms: sec * 1000 }
+        if i % 3 == 0 { s.albums.push(Card { uri: "demo:album:${i}", id: "${i}", title: album.clone(), sub: artist.clone(), art: "demo:${i / 3}", is_album: true }) }
+        if i % 2 == 1 { s.saved.push(song.clone()) }
+        s.top.push(move song)
+    }
+    for i in 0..6u64 { s.recent.push(s.top[(i * 5 + 3) % 12].clone()) }
+    for i in 0..MIXES.len() {
+        let (title, sub) = MIXES[i]
+        s.mixes.push(Card { uri: "demo:mix:${i}", id: "${i}", title: title.clone(), sub: sub.clone(), art: "demo:${i + 4}" })
+    }
+    s.speakers = [
+        Speaker { id: "a", name: "This device", active: true }
+        Speaker { id: "b", name: "Kitchen", active: false }
+        Speaker { id: "c", name: "Living room", active: false }
+    ]
+    s.speaker = "This device"
+    s.song = .Some(s.top[0].clone())
+    for i in 1..8u64 { s.queue.push(s.top[i].clone()) }
+    s.base_ms = 83_000
+    s
+}
+
+const DEMO_INK: [(u32, u32, u32); 10] = [
+    (0x14304a, 0xf2a65a, 0xf6e7cb), (0x3b1f4a, 0xe4576b, 0xf7b8a0), (0x1f3d2f, 0xa8c66c, 0xf1eecb), (0x181a33, 0x7e8ce0, 0xf3d9f0),
+    (0x5a2a1c, 0xf0803c, 0xfbe0a6), (0x12403f, 0x3fb8a2, 0xf4f1d4), (0x26324d, 0x86a9d6, 0xe6eef8), (0x2a2a2e, 0xc9b28a, 0xefe6d6),
+    (0x4d1b2b, 0xd9486a, 0xffd2b8), (0x4a3418, 0xe2b04a, 0xfff1cf),
+]
+pub const DEMO_COVERS: u64 = 10
+pub const DEMO_SIDE: u64 = 320
+
+priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255).to_f32() }
+
+/// Cover `n` as straight RGBA: a sun, or rings, over bands of hills.
+pub fn demo_cover(n: u64) -> Vec<u8> {
+    let (dark, mid, light) = DEMO_INK[n % DEMO_COVERS]
+    let side = DEMO_SIDE.to_f32()
+    let px: Vec<u8> = Vec.with_capacity(DEMO_SIDE * DEMO_SIDE * 4)
+    let cx = side * (0.32 + 0.09 * (n % 5).to_f32())
+    let cy = side * (0.34 + 0.05 * (n % 3).to_f32())
+    let r = side * (0.17 + 0.03 * (n % 4).to_f32())
+    for yi in 0..DEMO_SIDE {
+        for xi in 0..DEMO_SIDE {
+            let x = xi.to_f32()
+            let y = yi.to_f32()
+            // How much `mid` is mixed into `dark`, then `light` over that.
+            let a = y / side * 0.55
+            let b: f32 = 0.0
+            let d = std.f32.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy))
+            if n % 2 == 0 {
+                b = ui.clamp01(r - d)
+            } else {
+                let ring = std.f32.abs(d % 34.0 - 17.0)
+                b = ui.clamp01(8.0 - ring) * ui.clamp01((r * 3.4 - d) / 90.0)
+            }
+            for h in 0..3u64 {
+                let hf = h.to_f32()
+                let ridge = side * (0.62 + 0.13 * hf) + side * 0.05 * std.f32.sin(x / side * (5.0 + 2.0 * hf) + n.to_f32() * 1.7 + hf * 2.0)
+                let on = ui.clamp01(y - ridge)
+                a = a * (1.0 - on) + (0.75 - 0.33 * hf) * on
+                b = b * (1.0 - on)
+            }
+            for shift in [16u32, 8u32, 0u32] {
+                let base = channel(dark, shift) * (1.0 - a) + channel(mid, shift) * a
+                px.push((base * (1.0 - b) + channel(light, shift) * b).to_u8())
+            }
+            px.push(255)
+        }
+    }
+    px
+}
+
+/// The color a cover lends the player: its pixels averaged, with vivid ones counting most, and
+/// held dark enough for white text.
+pub fn tint_of(rgba: [u8]) -> ui.Color {
+    let sum: [f32; 3] = [0.0, 0.0, 0.0]
+    let total: f32 = 0.0
+    let i: u64 = 0
+    while i + 3 < rgba.len {
+        let r = rgba[i].to_f32()
+        let g = rgba[i + 1].to_f32()
+        let b = rgba[i + 2].to_f32()
+        let hi = std.num.max<f32>(r, std.num.max<f32>(g, b))
+        let lo = std.num.min<f32>(r, std.num.min<f32>(g, b))
+        let w = (hi - lo) * (hi - lo) + 1.0
+        sum[0] += r * w
+        sum[1] += g * w
+        sum[2] += b * w
+        total += w
+        i += 4 * 37
+    }
+    if total <= 0.0 { return ui.Color.from_rgb(0x3a3a42, 1.0) }
+    let peak = std.num.max<f32>(sum[0], std.num.max<f32>(sum[1], sum[2])) / total
+    let k = if peak > 128.0 { 128.0 / peak } else { 1.0 }
+    ui.Color.srgb((sum[0] / total * k).to_u8(), (sum[1] / total * k).to_u8(), (sum[2] / total * k).to_u8(), 1.0)
+}

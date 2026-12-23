@@ -1,0 +1,10 @@
+/// Strum compiled to WebAssembly, for trying it on a phone's browser. Demo library only.
+Package {
+    name: "strum.web"
+    deps: [
+        Dep { name: "strum" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.web" }
+    ]
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "read_cover"] }
+}

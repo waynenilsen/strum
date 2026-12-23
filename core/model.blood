@@ -1,0 +1,169 @@
+/// What Strum knows and what can happen to it. Nothing here touches the network or the window.
+namespace strum
+
+pub struct Song {
+    pub uri: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub art: str = ""
+    pub ms: u64 = 0
+}
+
+/// An album or a playlist.
+pub struct Card {
+    pub uri: str = ""
+    pub id: str = ""
+    pub title: str = ""
+    pub sub: str = ""
+    pub art: str = ""
+    pub is_album: bool = false
+}
+
+pub struct Speaker { pub id: str, pub name: str, pub active: bool }
+
+/// An uploaded cover and the color the player takes from it.
+@derive(Copy)
+pub struct Cover { pub image: ui.ImageId, pub tint: ui.Color }
+
+@derive(Copy, Eq) pub enum Tab { Home, Search, Library }
+@derive(Copy, Eq) pub enum Repeat { Off, Context, Track }
+@derive(Copy, Eq) pub enum Sheet { None, Queue, Speakers }
+/// Which list a row or card is in.
+@derive(Copy, Eq) pub enum List { Recent, Top, Found, Saved, Page, Queue }
+@derive(Copy, Eq) pub enum Shelf { Mixes, Albums, FoundCards }
+@derive(Copy, Eq) pub enum Grip { Mini, Cover }
+
+pub enum Msg {
+    Tab(Tab)
+    Open(Shelf, u64)
+    Back
+    Play(List, u64)
+    PlayPage
+    /// A row dragged sideways, and let go.
+    RowDrag(List, u64, f32)
+    RowDrop(List, u64, f32)
+    Toggle
+    Next
+    Previous
+    Scrub(f32)
+    Seek(f32)
+    Loud(f32)
+    SetLoud(f32)
+    Swipe(Grip, f32)
+    Swiped(Grip, f32)
+    Shuffle
+    Repeat
+    Like
+    Player(bool)
+    Sheet(Sheet)
+    Speaker(u64)
+    Query(str)
+    Clear
+    Second
+    Poll
+    Wake
+    Settle(u64)
+    ToastDone(u64)
+    Quit
+}
+
+/// What a reply is for, so that it lands in the right place.
+pub enum Want {
+    Nothing
+    Player
+    Queue
+    Speakers
+    Liked(str)
+    Recent
+    Top
+    Saved
+    Mixes
+    Albums
+    Page(str)
+    Search(u64)
+    Cover(str)
+}
+pub struct Ask { pub want: Want, pub call: strum.wire.Call }
+
+pub struct Page { pub card: Card, pub songs: Vec<Song> = [], pub loading: bool = true }
+
+pub struct State {
+    pub demo: bool = false
+    pub now_ns: u64 = 0
+    pub tab: Tab = .Home
+    pub page: Option<Page> = .None
+    pub player_open: bool = false
+    pub sheet: Sheet = .None
+
+    pub song: Option<Song> = .None
+    pub playing: bool = false
+    /// Where the song was at `at_ns`; it moves on from there while playing.
+    pub base_ms: u64 = 0
+    pub at_ns: u64 = 0
+    pub shuffle: bool = false
+    pub repeat: Repeat = .Off
+    pub liked: bool = false
+    pub volume: f32 = 0.6
+    pub speaker: str = ""
+    pub speakers: Vec<Speaker> = []
+
+    pub recent: Vec<Song> = []
+    pub top: Vec<Song> = []
+    pub saved: Vec<Song> = []
+    pub queue: Vec<Song> = []
+    pub mixes: Vec<Card> = []
+    pub albums: Vec<Card> = []
+    pub query: str = ""
+    pub query_no: u64 = 0
+    pub found: Vec<Song> = []
+    pub found_cards: Vec<Card> = []
+
+    pub scrub: Option<f32> = .None
+    pub swipe: Option<(Grip, f32)> = .None
+    pub row_drag: Option<(List, u64, f32)> = .None
+    pub toast: str = ""
+    pub toast_no: u64 = 0
+    /// A player change was just sent: replies already on their way are out of date until then.
+    pub settle_no: u64 = 0
+    pub settling: bool = false
+
+    pub covers: Map<str, Cover> = Map.new()
+    pub asks: Vec<Ask> = []
+}
+
+pub fn State.position(s: State) -> u64 {
+    let len = if s.song is .Some(song) { song.ms } else { return 0 }
+    let ms = if s.playing && s.now_ns > s.at_ns { s.base_ms + (s.now_ns - s.at_ns) / 1_000_000 } else { s.base_ms }
+    if ms > len { len } else { ms }
+}
+
+pub fn clock(ms: u64) -> str {
+    let sec = ms / 1000 % 60
+    let pad = if sec < 10 { "0" } else { "" }
+    "${ms / 60000}:${pad}${sec}"
+}
+
+pub fn State.songs(s: State, l: List) -> view Vec<Song> {
+    match l {
+        .Recent => s.recent
+        .Top => s.top
+        .Found => s.found
+        .Saved => s.saved
+        .Queue => s.queue
+        .Page => if s.page is .Some(p) { p.songs } else { s.recent }
+    }
+}
+
+pub fn State.cards(s: State, shelf: Shelf) -> view Vec<Card> {
+    match shelf {
+        .Mixes => s.mixes
+        .Albums => s.albums
+        .FoundCards => s.found_cards
+    }
+}
+
+/// The uploaded cover for `art`, once there is one.
+pub fn State.cover_of(s: State, art: str) -> Option<Cover> {
+    try { .Some(s.covers.get(art)?) } catch { std.NotFound { .. } => .None }
+}

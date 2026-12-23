@@ -1,0 +1,37 @@
+/// The native entry: one window, a clock while a song plays, and the covers on the GPU.
+namespace strum.native
+
+@derive(Copy, Eq) priv enum Win { Main }
+
+pub fn main() -> u8 { provide { ui.WindowHost } { run(strum.demo_state()) } }
+
+priv fn upload_demo(mut s: strum.State, mut w: ui.Window) needs { ui.WindowHost } {
+    for i in 0..strum.DEMO_COVERS {
+        let px = strum.demo_cover(i)
+        let image = w.upload_image(px, strum.DEMO_SIDE, strum.DEMO_SIDE)
+        s.covers.put("demo:${i}", strum.Cover { image, tint: strum.tint_of(px) })
+    }
+}
+
+priv fn run(move s: strum.State) -> u8 needs { ui.WindowHost } {
+    let r = ui.app.Runner.open<Win, strum.Msg>()
+    defer r.close()
+    let uploaded = false
+    loop {
+        s.now_ns = r.now_ns()
+        let more = r.next(mut s,
+            { s, mut sh =>
+                sh.window(.Main, "Strum", 412.0, 860.0)
+                if s.playing { sh.every("second", std.time.millis(1000), .Second) }
+            },
+            { _id, s, mut v => strum.draw(s, mut v) },
+            { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) })
+        if !more { break }
+        if !uploaded && r.is_open(.Main) {
+            uploaded = true
+            let _ = r.with_window(.Main) { mut w => upload_demo(mut s, mut w) }
+            r.invalidate(.Main)
+        }
+    }
+    if r.has_open_error(.Main) { 2 } else { 0 }
+}

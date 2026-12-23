@@ -1,0 +1,167 @@
+/// The WebAssembly exports `web/strum.js` drives. The frame exports follow Blood's own
+/// `tools/ui-preview/frame.blood`, which `pkg/ui/web/js/window.js` expects.
+namespace strum.web
+
+struct Held {
+    model: strum.State
+    surface: ui.web.Surface<strum.Msg>
+}
+
+/// There's no shell here to declare a timer in, so the page sends this key once and the clock keeps
+/// itself going.
+const CLOCK_KEY: u32 = 0xE000
+
+priv fn draw(s: strum.State, mut v: ui.View<strum.Msg>) {
+    v.key(.Char { ch: CLOCK_KEY }, ui.Mods {}, .Second)
+    strum.draw(s, mut v)
+}
+
+priv fn on(mut s: strum.State, move msg: strum.Msg, move cmds: ui.Cmds<strum.Msg>) -> ui.Cmds<strum.Msg> {
+    if msg is .Second { cmds.after(std.time.millis(1000), .Second) }
+    strum.on(mut s, move msg, move cmds)
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    let model = strum.demo_state()
+    for i in 0..strum.DEMO_COVERS {
+        let px = strum.demo_cover(i)
+        if ui.ExternalSlot.new((i + 1).to_u32()) is .Some(slot) {
+            model.covers.put("demo:${i}", strum.Cover { image: ui.ImageId.external(slot), tint: strum.tint_of(px) })
+        }
+    }
+    std.hot.box_new<Held>(Held { model, surface: ui.web.Surface.open<strum.Msg>(width, height, reduced) })
+}
+
+/// Cover `n` as RGBA into `out`, which holds `DEMO_SIDE` squared pixels. Returns the side.
+@export("read_cover")
+pub fn read_cover(n: u32, mut out: [u8]) -> u32 {
+    let px = strum.demo_cover(n.to_u64())
+    if out.len() < px.len() { return 0 }
+    for i in 0..px.len() { out[i] = px[i] }
+    strum.DEMO_SIDE.to_u32()
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<Held>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    s.model.now_ns = now_ns
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return false }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+}
+
+// Reborrow `out` as `out[0u64..len]` so its scope ends before `defer` restores `s`
+// (all `Surface.copy_*` planes hold plain `Copy` values, never views into `s`).
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+

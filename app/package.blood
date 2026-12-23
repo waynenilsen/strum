@@ -1,0 +1,11 @@
+/// Strum as a native Linux app.
+Package {
+    name: "strum.native"
+    entry: "strum.native.main"
+    deps: [
+        Dep { name: "strum" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

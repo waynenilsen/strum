@@ -1,0 +1,100 @@
+/// Strum's icons, drawn as round strokes on a 24-point grid.
+namespace strum
+
+@derive(Copy, Eq) pub enum Icon {
+    Play, Pause, Next, Previous, Shuffle, Repeat, RepeatOne, Heart, HeartFull, Down, Back
+    Home, Search, Library, Queue, Speaker, Close, Note, Check, Plus
+}
+
+priv fn seg(mut c: ui.canvas.Ctx, k: f32, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ui.canvas.Pt.new(x0 * k, y0 * k), ui.canvas.Pt.new(x1 * k, y1 * k), st)
+}
+
+priv fn wedge(mut c: ui.canvas.Ctx, k: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, st: ui.canvas.StrokeStyle) {
+    c.tri_solid(ui.canvas.Pt.new(x0 * k, y0 * k), ui.canvas.Pt.new(x1 * k, y1 * k), ui.canvas.Pt.new(x2 * k, y2 * k), st.ink, 0)
+    // Triangles have hard edges; the outline rounds and smooths them.
+    seg(mut c, k, x0, y0, x1, y1, st)
+    seg(mut c, k, x1, y1, x2, y2, st)
+    seg(mut c, k, x2, y2, x0, y0, st)
+}
+
+/// Point `(x, y)` of the heart, shrunk toward its middle by `scale`.
+priv fn hp(k: f32, scale: f32, x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new((12.0 + (x - 12.0) * scale) * k, (12.5 + (y - 12.5) * scale) * k)
+}
+
+priv fn heart(mut c: ui.canvas.Ctx, k: f32, s: f32, st: ui.canvas.StrokeStyle) {
+    c.cubic_bezier(hp(k, s, 12.0, 20.0), hp(k, s, 5.0, 15.0), hp(k, s, 3.0, 12.0), hp(k, s, 3.0, 8.8), st)
+    c.cubic_bezier(hp(k, s, 3.0, 8.8), hp(k, s, 3.0, 4.2), hp(k, s, 9.6, 2.8), hp(k, s, 12.0, 7.2), st)
+    c.cubic_bezier(hp(k, s, 12.0, 7.2), hp(k, s, 14.4, 2.8), hp(k, s, 21.0, 4.2), hp(k, s, 21.0, 8.8), st)
+    c.cubic_bezier(hp(k, s, 21.0, 8.8), hp(k, s, 21.0, 12.0), hp(k, s, 19.0, 15.0), hp(k, s, 12.0, 20.0), st)
+}
+
+pub fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, size: f32, ink: ui.Color) {
+    let k = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink, caps: ui.CAP_ROUND }
+    let tau: f32 = 6.2831855
+    match icon {
+        .Play => wedge(mut c, k, 7.5, 5.0, 19.0, 12.0, 7.5, 19.0, st)
+        .Pause => {
+            let bar = ui.canvas.StrokeStyle { width: 4.4 * k, ..st }
+            seg(mut c, k, 8.0, 6.4, 8.0, 17.6, bar)
+            seg(mut c, k, 16.0, 6.4, 16.0, 17.6, bar)
+        }
+        .Next => { wedge(mut c, k, 5.5, 6.0, 15.0, 12.0, 5.5, 18.0, st); seg(mut c, k, 18.8, 6.0, 18.8, 18.0, st) }
+        .Previous => { wedge(mut c, k, 18.5, 6.0, 9.0, 12.0, 18.5, 18.0, st); seg(mut c, k, 5.2, 6.0, 5.2, 18.0, st) }
+        .Shuffle => {
+            seg(mut c, k, 3.5, 7.0, 7.0, 7.0, st); seg(mut c, k, 7.0, 7.0, 15.0, 17.0, st); seg(mut c, k, 15.0, 17.0, 20.0, 17.0, st)
+            seg(mut c, k, 3.5, 17.0, 7.0, 17.0, st); seg(mut c, k, 7.0, 17.0, 9.6, 13.8, st)
+            seg(mut c, k, 12.4, 10.2, 15.0, 7.0, st); seg(mut c, k, 15.0, 7.0, 20.0, 7.0, st)
+            seg(mut c, k, 17.6, 4.6, 20.0, 7.0, st); seg(mut c, k, 20.0, 7.0, 17.6, 9.4, st)
+            seg(mut c, k, 17.6, 14.6, 20.0, 17.0, st); seg(mut c, k, 20.0, 17.0, 17.6, 19.4, st)
+        }
+        .Repeat | .RepeatOne => {
+            seg(mut c, k, 4.0, 11.0, 4.0, 9.5, st)
+            c.arc(ui.canvas.Pt.new(7.0 * k, 9.5 * k), 3.0 * k, tau * 0.5, tau * 0.75, st)
+            seg(mut c, k, 7.0, 6.5, 19.5, 6.5, st)
+            seg(mut c, k, 17.0, 4.0, 19.5, 6.5, st); seg(mut c, k, 19.5, 6.5, 17.0, 9.0, st)
+            seg(mut c, k, 20.0, 13.0, 20.0, 14.5, st)
+            c.arc(ui.canvas.Pt.new(17.0 * k, 14.5 * k), 3.0 * k, 0.0, tau * 0.25, st)
+            seg(mut c, k, 17.0, 17.5, 4.5, 17.5, st)
+            seg(mut c, k, 7.0, 15.0, 4.5, 17.5, st); seg(mut c, k, 4.5, 17.5, 7.0, 20.0, st)
+            if icon is .RepeatOne { seg(mut c, k, 12.4, 10.2, 12.4, 14.0, st) }
+        }
+        .Heart => heart(mut c, k, 1.0, st)
+        .HeartFull => {
+            // Nested outlines, each overlapping the next, fill the shape without a hard edge.
+            for i in 0..10u64 { heart(mut c, k, 1.0 - i.to_f32() * 0.1, ui.canvas.StrokeStyle { width: 2.6 * k, ..st }) }
+        }
+        .Down => { seg(mut c, k, 5.5, 9.0, 12.0, 15.5, st); seg(mut c, k, 12.0, 15.5, 18.5, 9.0, st) }
+        .Back => { seg(mut c, k, 14.5, 5.5, 8.0, 12.0, st); seg(mut c, k, 8.0, 12.0, 14.5, 18.5, st) }
+        .Home => {
+            seg(mut c, k, 4.0, 11.0, 12.0, 4.2, st); seg(mut c, k, 12.0, 4.2, 20.0, 11.0, st)
+            seg(mut c, k, 6.0, 10.0, 6.0, 19.5, st); seg(mut c, k, 18.0, 10.0, 18.0, 19.5, st); seg(mut c, k, 6.0, 19.5, 18.0, 19.5, st)
+        }
+        .Search => { c.arc(ui.canvas.Pt.new(10.5 * k, 10.5 * k), 6.0 * k, 0.0, tau, st); seg(mut c, k, 15.0, 15.0, 20.0, 20.0, st) }
+        .Library => {
+            seg(mut c, k, 5.0, 4.5, 5.0, 19.5, st); seg(mut c, k, 10.0, 4.5, 10.0, 19.5, st); seg(mut c, k, 14.6, 5.2, 19.4, 19.2, st)
+        }
+        .Queue => {
+            seg(mut c, k, 4.0, 6.0, 20.0, 6.0, st); seg(mut c, k, 4.0, 12.0, 20.0, 12.0, st); seg(mut c, k, 4.0, 18.0, 13.0, 18.0, st)
+        }
+        .Speaker => {
+            seg(mut c, k, 7.0, 3.5, 17.0, 3.5, st); seg(mut c, k, 7.0, 20.5, 17.0, 20.5, st)
+            seg(mut c, k, 7.0, 3.5, 7.0, 20.5, st); seg(mut c, k, 17.0, 3.5, 17.0, 20.5, st)
+            c.arc(ui.canvas.Pt.new(12.0 * k, 14.5 * k), 2.6 * k, 0.0, tau, st)
+            seg(mut c, k, 12.0, 7.4, 12.0, 7.5, st)
+        }
+        .Close => { seg(mut c, k, 6.0, 6.0, 18.0, 18.0, st); seg(mut c, k, 18.0, 6.0, 6.0, 18.0, st) }
+        .Note => {
+            c.arc(ui.canvas.Pt.new(8.0 * k, 17.5 * k), 2.4 * k, 0.0, tau, st)
+            seg(mut c, k, 10.4, 17.5, 10.4, 5.5, st); seg(mut c, k, 10.4, 5.5, 17.0, 4.0, st); seg(mut c, k, 17.0, 4.0, 17.0, 8.0, st)
+        }
+        .Check => { seg(mut c, k, 5.0, 12.5, 10.0, 17.5, st); seg(mut c, k, 10.0, 17.5, 19.0, 7.0, st) }
+        .Plus => { seg(mut c, k, 12.0, 5.0, 12.0, 19.0, st); seg(mut c, k, 5.0, 12.0, 19.0, 12.0, st) }
+    }
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, which: Icon, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_icon(mut c, which, size, ink) }
+}

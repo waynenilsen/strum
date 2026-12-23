@@ -1,0 +1,143 @@
+/// The Spotify Web API as Strum uses it: routes, query parameters, request bodies and responses.
+/// Only routes that outlived the February 2026 development-mode changes are here.
+///
+/// A field Spotify may send as `null` is an `Option`; unknown fields are skipped.
+namespace strum.wire
+
+pub const API: str = "https://api.spotify.com/v1"
+pub const AUTHORIZE: str = "https://accounts.spotify.com/authorize"
+pub const TOKEN: str = "https://accounts.spotify.com/api/token"
+pub const REDIRECT: str = "http://127.0.0.1:8898/login"
+pub const REDIRECT_PORT: u16 = 8898
+pub const SCOPES: str = "user-read-private playlist-read-private playlist-read-collaborative user-library-read user-library-modify user-top-read user-read-recently-played user-read-playback-state user-modify-playback-state"
+
+@derive(Copy, Eq, Show)
+pub enum Method { Get, Put, Post, Delete }
+
+/// One request, before the bearer token goes on. `body` is JSON, or empty for none.
+@derive(Eq, Show)
+pub struct Call {
+    pub method: Method = .Get
+    pub path: str
+    pub body: str = ""
+}
+
+@derive(std.Json) pub struct Image { pub url: str, pub width: Option<u64>, pub height: Option<u64> }
+@derive(std.Json) pub struct Artist { pub id: Option<str>, pub name: Option<str>, pub uri: Option<str>, pub images: Option<Vec<Image>> }
+@derive(std.Json) pub struct Album {
+    pub id: Option<str>
+    pub name: Option<str>
+    pub uri: Option<str>
+    pub images: Option<Vec<Image>>
+    pub artists: Option<Vec<Artist>>
+    pub release_date: Option<str>
+}
+/// A track, or an episode, which has no artists or album.
+@derive(std.Json) pub struct Track {
+    pub id: Option<str>
+    pub name: Option<str>
+    pub uri: Option<str>
+    pub duration_ms: Option<u64>
+    pub explicit: Option<bool>
+    pub artists: Option<Vec<Artist>>
+    pub album: Option<Album>
+}
+@derive(std.Json) pub struct Playlist {
+    pub id: Option<str>
+    pub name: Option<str>
+    pub uri: Option<str>
+    pub images: Option<Vec<Image>>
+    pub owner: Option<Owner>
+}
+@derive(std.Json) pub struct Owner { pub display_name: Option<str> }
+@derive(std.Json) pub struct Device {
+    pub id: Option<str>
+    pub name: str = ""
+    pub is_active: bool = false
+    pub volume_percent: Option<u64>
+}
+@derive(std.Json) pub struct Player {
+    pub device: Option<Device>
+    pub repeat_state: Option<str>
+    pub shuffle_state: Option<bool>
+    pub progress_ms: Option<u64>
+    pub is_playing: Option<bool>
+    pub item: Option<Track>
+}
+
+@derive(std.Json) pub struct Devices { pub devices: Vec<Device> }
+@derive(std.Json) pub struct Queue { pub queue: Option<Vec<Track>> }
+@derive(std.Json) pub struct Tracks { pub items: Vec<Option<Track>> }
+@derive(std.Json) pub struct Albums { pub items: Vec<Option<Album>> }
+@derive(std.Json) pub struct Playlists { pub items: Vec<Option<Playlist>> }
+/// `/me/tracks` and `/me/player/recently-played` wrap in `track`; `/playlists/{id}/items` in `item`,
+/// once `track`.
+@derive(std.Json) pub struct Entry { pub track: Option<Track>, pub item: Option<Track> }
+@derive(std.Json) pub struct Entries { pub items: Vec<Entry> }
+@derive(std.Json) pub struct SavedAlbum { pub album: Option<Album> }
+@derive(std.Json) pub struct SavedAlbums { pub items: Vec<SavedAlbum> }
+@derive(std.Json) pub struct Search { pub tracks: Option<Tracks>, pub albums: Option<Albums>, pub playlists: Option<Playlists> }
+@derive(std.Json) pub struct Token { pub access_token: str, pub refresh_token: Option<str>, pub expires_in: u64 = 3600 }
+
+@derive(std.Json) pub struct Offset { pub uri: str }
+@derive(std.Json) pub struct PlayContext { pub context_uri: str, pub offset: Offset }
+@derive(std.Json) pub struct PlayAll { pub context_uri: str }
+@derive(std.Json) pub struct PlayUris { pub uris: Vec<str>, pub offset: Offset }
+@derive(std.Json) pub struct Transfer { pub device_ids: Vec<str>, pub play: bool }
+
+const HEX: str = "0123456789ABCDEF"
+
+/// `s` percent-encoded for one query value or path segment (RFC 3986 unreserved stays).
+pub fn enc(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~'
+        if plain { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_byte(HEX.byte((b >> 4).to_u64()))
+            out.push_byte(HEX.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn get(path: str) -> Call { Call { path: path.clone() } }
+pub fn player() -> Call { get("/me/player") }
+pub fn devices() -> Call { get("/me/player/devices") }
+pub fn queue() -> Call { get("/me/player/queue") }
+pub fn recent() -> Call { get("/me/player/recently-played?limit=20") }
+pub fn top_tracks() -> Call { get("/me/top/tracks?time_range=short_term&limit=20") }
+pub fn saved_tracks(offset: u64) -> Call { get("/me/tracks?limit=50&offset=${offset}") }
+pub fn saved_albums() -> Call { get("/me/albums?limit=50") }
+pub fn playlists() -> Call { get("/me/playlists?limit=50") }
+pub fn playlist_items(id: str) -> Call { get("/playlists/${enc(id)}/items?limit=50") }
+pub fn album_tracks(id: str) -> Call { get("/albums/${enc(id)}/tracks?limit=50") }
+/// Development-mode apps get at most 10 results of each type.
+pub fn search(q: str) -> Call { get("/search?q=${enc(q)}&type=track,album,playlist&limit=10") }
+
+pub fn pause() -> Call { Call { method: .Put, path: "/me/player/pause" } }
+pub fn resume() -> Call { Call { method: .Put, path: "/me/player/play" } }
+pub fn next() -> Call { Call { method: .Post, path: "/me/player/next" } }
+pub fn previous() -> Call { Call { method: .Post, path: "/me/player/previous" } }
+pub fn seek(ms: u64) -> Call { Call { method: .Put, path: "/me/player/seek?position_ms=${ms}" } }
+pub fn shuffle(on: bool) -> Call { Call { method: .Put, path: if on { "/me/player/shuffle?state=true" } else { "/me/player/shuffle?state=false" } } }
+pub fn repeat(mode: str) -> Call { Call { method: .Put, path: "/me/player/repeat?state=${enc(mode)}" } }
+pub fn volume(pct: u64) -> Call { Call { method: .Put, path: "/me/player/volume?volume_percent=${pct}" } }
+pub fn enqueue(uri: str) -> Call { Call { method: .Post, path: "/me/player/queue?uri=${enc(uri)}" } }
+pub fn save(uri: str, on: bool) -> Call { Call { method: if on { .Put } else { .Delete }, path: "/me/library?uris=${enc(uri)}" } }
+pub fn is_saved(uri: str) -> Call { get("/me/library/contains?uris=${enc(uri)}") }
+pub fn transfer(device: str) -> Call {
+    Call { method: .Put, path: "/me/player", body: std.json.encode(Transfer { device_ids: [device.clone()], play: true }) }
+}
+/// Plays `context` (an album or playlist URI) from `track`, or `uris` from it when there's no context.
+pub fn play(context: str, uris: Vec<str>, track: str) -> Call {
+    let body = if track.is_empty() {
+        std.json.encode(PlayAll { context_uri: context.clone() })
+    } else if context.is_empty() {
+        std.json.encode(PlayUris { uris: uris.clone(), offset: Offset { uri: track.clone() } })
+    } else {
+        std.json.encode(PlayContext { context_uri: context.clone(), offset: Offset { uri: track.clone() } })
+    }
+    Call { method: .Put, path: "/me/player/play", body }
+}

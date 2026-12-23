@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strum touch demo</title>
+<meta name="claude:search" content="Strum, a touch-first music player interface, running as a WebAssembly app. Tap playlists and songs, swipe the player to skip, drag a song right to queue it, scrub and change volume. Dark, full screen, with a made-up library and no sound.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=overlays-content">
+<style>
+:root{color-scheme:dark}
+html,body{margin:0;height:100%;background:#0e0d12;color:#f5f2fa;font:16px/1.5 Inter,system-ui,sans-serif;overflow:hidden;overscroll-behavior:none}
+#stage{position:fixed;inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;outline:0}
+canvas{display:block;width:100%;height:100%}
+#field{position:absolute;box-sizing:border-box;padding:0;border:0;outline:0;background:#1c1a23;color:#f5f2fa;caret-color:#ff8a5c;font:17px Inter,system-ui,sans-serif}
+#field::placeholder{color:#a7a1b5}
+#wait{position:fixed;inset:0;display:grid;place-content:center;padding:24px;text-align:center;color:#a7a1b5}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="screen" role="img" aria-label="Strum music player"></canvas><input id="field" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Songs, albums and playlists" hidden></div>
+<p id="wait">Starting Strum…</p>
+<!--SCRIPT-->
+</body>
+</html>
