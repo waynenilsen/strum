@@ -4,6 +4,7 @@ namespace strum
 @derive(Copy, Eq) pub enum Icon {
     Play, Pause, Next, Previous, Shuffle, Repeat, RepeatOne, Heart, HeartFull, Down, Back
     Home, Search, Library, Queue, Speaker, Close, Note, Check, Plus, Pin, Dots, Moon, Chart
+    Behind, Ahead, Mark, MarkFull, Grip, Book, Voice, Inbox, Clock, Early, Later, Link
 }
 
 priv fn seg(mut c: ui.canvas.Ctx, k: f32, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
@@ -101,6 +102,40 @@ pub fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, size: f32, ink: ui.Color) {
             c.cubic_bezier(ui.canvas.Pt.new(10.0 * k, 4.3 * k), ui.canvas.Pt.new(6.6 * k, 10.5 * k), ui.canvas.Pt.new(12.5 * k, 17.0 * k), ui.canvas.Pt.new(19.8 * k, 14.0 * k), st)
         }
         .Chart => { seg(mut c, k, 5.0, 19.0, 5.0, 13.0, st); seg(mut c, k, 12.0, 19.0, 12.0, 5.0, st); seg(mut c, k, 19.0, 19.0, 19.0, 9.0, st) }
+        // Most of a circle with its head at the top; the seconds go inside.
+        .Ahead => { c.arc(ui.canvas.Pt.new(12.0 * k, 13.0 * k), 8.6 * k, tau * 0.0 - tau * 0.15, tau * 0.75, ui.canvas.StrokeStyle { width: 1.7 * k, ..st }); let t = ui.canvas.StrokeStyle { width: 1.7 * k, ..st }; seg(mut c, k, 12.0, 4.4, 9.4, 1.8, t); seg(mut c, k, 12.0, 4.4, 9.4, 7.0, t) }
+        .Behind => { c.arc(ui.canvas.Pt.new(12.0 * k, 13.0 * k), 8.6 * k, tau * 0.0 - tau * 0.25, tau * 0.65, ui.canvas.StrokeStyle { width: 1.7 * k, ..st }); let t = ui.canvas.StrokeStyle { width: 1.7 * k, ..st }; seg(mut c, k, 12.0, 4.4, 14.6, 1.8, t); seg(mut c, k, 12.0, 4.4, 14.6, 7.0, t) }
+        .Mark | .MarkFull => {
+            seg(mut c, k, 6.5, 4.5, 17.5, 4.5, st); seg(mut c, k, 6.5, 4.5, 6.5, 19.5, st); seg(mut c, k, 17.5, 4.5, 17.5, 19.5, st)
+            seg(mut c, k, 6.5, 19.5, 12.0, 15.0, st); seg(mut c, k, 12.0, 15.0, 17.5, 19.5, st)
+        }
+        .Grip => { seg(mut c, k, 5.0, 9.0, 19.0, 9.0, st); seg(mut c, k, 5.0, 15.0, 19.0, 15.0, st) }
+        .Book => {
+            seg(mut c, k, 12.0, 6.5, 12.0, 19.0, st)
+            c.cubic_bezier(ui.canvas.Pt.new(12.0 * k, 6.5 * k), ui.canvas.Pt.new(9.5 * k, 4.5 * k), ui.canvas.Pt.new(6.0 * k, 4.6 * k), ui.canvas.Pt.new(3.5 * k, 5.5 * k), st)
+            c.cubic_bezier(ui.canvas.Pt.new(12.0 * k, 6.5 * k), ui.canvas.Pt.new(14.5 * k, 4.5 * k), ui.canvas.Pt.new(18.0 * k, 4.6 * k), ui.canvas.Pt.new(20.5 * k, 5.5 * k), st)
+            c.cubic_bezier(ui.canvas.Pt.new(12.0 * k, 19.0 * k), ui.canvas.Pt.new(9.5 * k, 17.0 * k), ui.canvas.Pt.new(6.0 * k, 17.0 * k), ui.canvas.Pt.new(3.5 * k, 18.0 * k), st)
+            c.cubic_bezier(ui.canvas.Pt.new(12.0 * k, 19.0 * k), ui.canvas.Pt.new(14.5 * k, 17.0 * k), ui.canvas.Pt.new(18.0 * k, 17.0 * k), ui.canvas.Pt.new(20.5 * k, 18.0 * k), st)
+            seg(mut c, k, 3.5, 5.5, 3.5, 18.0, st); seg(mut c, k, 20.5, 5.5, 20.5, 18.0, st)
+        }
+        .Voice => {
+            seg(mut c, k, 12.0, 6.5, 12.0, 11.5, ui.canvas.StrokeStyle { width: 5.6 * k, ..st })
+            c.arc(ui.canvas.Pt.new(12.0 * k, 11.0 * k), 6.4 * k, 0.0, tau * 0.5, st)
+            seg(mut c, k, 12.0, 17.4, 12.0, 20.5, st); seg(mut c, k, 9.0, 20.5, 15.0, 20.5, st)
+        }
+        .Inbox => {
+            seg(mut c, k, 6.0, 5.0, 18.0, 5.0, st); seg(mut c, k, 6.0, 5.0, 3.8, 13.0, st); seg(mut c, k, 18.0, 5.0, 20.2, 13.0, st)
+            seg(mut c, k, 3.8, 13.0, 3.8, 19.0, st); seg(mut c, k, 20.2, 13.0, 20.2, 19.0, st); seg(mut c, k, 3.8, 19.0, 20.2, 19.0, st)
+            seg(mut c, k, 3.8, 13.0, 8.6, 13.0, st); seg(mut c, k, 20.2, 13.0, 15.4, 13.0, st); seg(mut c, k, 8.6, 13.0, 10.0, 15.4, st); seg(mut c, k, 15.4, 13.0, 14.0, 15.4, st); seg(mut c, k, 10.0, 15.4, 14.0, 15.4, st)
+        }
+        .Clock => { c.arc(ui.canvas.Pt.new(12.0 * k, 12.0 * k), 8.2 * k, 0.0, tau, st); seg(mut c, k, 12.0, 7.4, 12.0, 12.0, st); seg(mut c, k, 12.0, 12.0, 15.2, 13.8, st) }
+        .Link => {
+            seg(mut c, k, 9.5, 14.5, 14.5, 9.5, st)
+            c.arc(ui.canvas.Pt.new(8.0 * k, 16.0 * k), 4.0 * k, tau * 0.125, tau * 0.875, st)
+            c.arc(ui.canvas.Pt.new(16.0 * k, 8.0 * k), 4.0 * k, tau * 0.625, tau * 1.375, st)
+        }
+        .Early => { seg(mut c, k, 7.0, 6.0, 7.0, 18.0, st); seg(mut c, k, 17.0, 6.0, 11.0, 12.0, st); seg(mut c, k, 11.0, 12.0, 17.0, 18.0, st) }
+        .Later => { seg(mut c, k, 17.0, 6.0, 17.0, 18.0, st); seg(mut c, k, 7.0, 6.0, 13.0, 12.0, st); seg(mut c, k, 13.0, 12.0, 7.0, 18.0, st) }
         .Plus => { seg(mut c, k, 12.0, 5.0, 12.0, 19.0, st); seg(mut c, k, 5.0, 12.0, 19.0, 12.0, st) }
     }
 }

@@ -1,0 +1,391 @@
+/// Podcasts and books in the diary: every part's place, what's followed, and how speech is listened
+/// to. It shares nothing with the songs' tables, so an hour of talk never counts as music.
+namespace strum.diary
+
+const SPOKEN: str = "
+CREATE TABLE IF NOT EXISTS series(id INTEGER PRIMARY KEY, uri TEXT NOT NULL UNIQUE, sid TEXT NOT NULL, title TEXT NOT NULL, by TEXT NOT NULL, narrator TEXT NOT NULL, art TEXT NOT NULL,
+  about TEXT NOT NULL, book INTEGER NOT NULL, total INTEGER NOT NULL DEFAULT 0, followed INTEGER NOT NULL DEFAULT 0, heat REAL NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0,
+  quiet INTEGER NOT NULL DEFAULT 0, ord INTEGER NOT NULL DEFAULT 0, intro INTEGER NOT NULL DEFAULT 0, outro INTEGER NOT NULL DEFAULT 0, over INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS part(id INTEGER PRIMARY KEY, uri TEXT NOT NULL UNIQUE, sid TEXT NOT NULL, series INTEGER NOT NULL, title TEXT NOT NULL, art TEXT NOT NULL, ms INTEGER NOT NULL,
+  day INTEGER NOT NULL, no INTEGER NOT NULL, locked INTEGER NOT NULL, notes TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, heard INTEGER NOT NULL DEFAULT 0,
+  fresh INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, time INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS part_series ON part(series, day);
+CREATE INDEX IF NOT EXISTS part_heard ON part(heard);
+CREATE INDEX IF NOT EXISTS part_fresh ON part(fresh, day);
+CREATE TABLE IF NOT EXISTS spot(id INTEGER PRIMARY KEY, part INTEGER NOT NULL, ms INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS spot_part ON spot(part, at);
+CREATE TABLE IF NOT EXISTS bookmark(id INTEGER PRIMARY KEY, part INTEGER NOT NULL, ms INTEGER NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS bookmark_part ON bookmark(part);
+CREATE TABLE IF NOT EXISTS spoken(day INTEGER NOT NULL, series INTEGER NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY(day, series)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS told(part INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(part, at)) WITHOUT ROWID;
+"
+
+const PART: str = "part.uri, part.sid, part.title, series.uri, series.title, CASE WHEN part.art = '' THEN series.art ELSE part.art END, part.ms, part.day, part.no, series.book, part.locked, part.at, part.done, part.heard, part.fresh"
+const AMONG: str = "part JOIN series ON series.id = part.series"
+fn part_at(r: bsqlite.RowSet, i: u64) -> strum.Part {
+    strum.Part { uri: text(r, i, 0), id: text(r, i, 1), title: text(r, i, 2), of: text(r, i, 3), series: text(r, i, 4), art: text(r, i, 5), ms: count(r, i, 6), day: whole(r, i, 7), no: count(r, i, 8), book: whole(r, i, 9) != 0, locked: whole(r, i, 10) != 0, at: count(r, i, 11), done: whole(r, i, 12) != 0, heard: whole(r, i, 13), fresh: whole(r, i, 14) != 0 }
+}
+fn Diary.parts(mut d: Diary, more: str, args: [bsqlite.OwnedVal]) -> Vec<strum.Part> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = d.rows("SELECT ${PART} FROM ${AMONG} ${more}", args)?
+    let out: Vec<strum.Part> = []
+    for i in 0..r.len() { out.push(part_at(r, i)) }
+    out
+}
+fn Diary.part_of(mut d: Diary, uri: str) -> Option<strum.Part> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let l = d.parts("WHERE part.uri = ?", [t(uri)])?
+    if l.is_empty() { return .None }
+    let p = l[0].clone()
+    p.notes = text(d.rows("SELECT notes FROM part WHERE uri = ?", [t(uri)])?, 0, 0)
+    .Some(p)
+}
+const SERIES: str = "uri, sid, title, by, narrator, art, about, book, total, followed, quiet, ord, intro, outro, heat, over"
+fn series_at(r: bsqlite.RowSet, i: u64, now: f64) -> strum.Series {
+    strum.Series { uri: text(r, i, 0), id: text(r, i, 1), title: text(r, i, 2), by: text(r, i, 3), narrator: text(r, i, 4), art: text(r, i, 5), about: text(r, i, 6), book: whole(r, i, 7) != 0, total: count(r, i, 8), followed: whole(r, i, 9) != 0,
+        rules: strum.Rules { quiet: whole(r, i, 10) != 0, order: count(r, i, 11), intro: count(r, i, 12), outro: count(r, i, 13) }, score: real(r, i, 14) / now, over: whole(r, i, 15) != 0 }
+}
+
+fn yes(b: bool) -> bsqlite.OwnedVal { n(if b { 1 } else { 0 }) }
+/// Its number, with a line made for it if it's new, and what was missing filled in.
+fn Diary.series(mut d: Diary, s: strum.Series) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    // One that was only known by name, from an imported history, gets its address.
+    if !s.uri.starts_with("strum:") && !s.title.is_empty() { d.run("UPDATE OR IGNORE series SET uri = ?1, sid = ?2 WHERE uri = 'strum:heard:' || ?3 AND NOT EXISTS (SELECT 1 FROM series WHERE uri = ?1)", [t(s.uri), t(s.id), t(s.title)])? }
+    d.run("INSERT INTO series(uri, sid, title, by, narrator, art, about, book, total) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(uri) DO UPDATE SET title = CASE WHEN ?3 = '' THEN title ELSE ?3 END, by = CASE WHEN ?4 = '' THEN by ELSE ?4 END, narrator = CASE WHEN ?5 = '' THEN narrator ELSE ?5 END, art = CASE WHEN ?6 = '' THEN art ELSE ?6 END, about = CASE WHEN ?7 = '' THEN about ELSE ?7 END, book = max(book, ?8), total = CASE WHEN ?9 = 0 THEN total ELSE ?9 END",
+        [t(s.uri), t(s.id), t(s.title), t(s.by), t(s.narrator), t(s.art), t(s.about), yes(s.book), u(s.total)])?
+    whole(d.rows("SELECT id FROM series WHERE uri = ?", [t(s.uri)])?, 0, 0)
+}
+fn Diary.part(mut d: Diary, p: strum.Part) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let had = d.rows("SELECT id, series FROM part WHERE uri = ?", [t(p.uri)])?
+    if had.len() > 0 && (p.of.is_empty() || whole(had, 0, 1) != 0) { return whole(had, 0, 0) }
+    let of = d.series(strum.Series { uri: if p.of.is_empty() { "strum:unknown" } else { p.of.clone() }, title: p.series.clone(), art: p.art.clone(), book: p.book })?
+    d.put_part(p, of)?
+    whole(d.rows("SELECT id FROM part WHERE uri = ?", [t(p.uri)])?, 0, 0)
+}
+priv fn Diary.put_part(mut d: Diary, p: strum.Part, of: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.run("INSERT INTO part(uri, sid, series, title, art, ms, day, no, locked, notes) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(uri) DO UPDATE SET series = ?3, title = CASE WHEN ?4 = '' THEN title ELSE ?4 END, art = CASE WHEN ?5 = '' THEN art ELSE ?5 END, ms = CASE WHEN ?6 = 0 THEN ms ELSE ?6 END, day = CASE WHEN ?7 = 0 THEN day ELSE ?7 END, no = CASE WHEN ?8 = 0 THEN no ELSE ?8 END, locked = ?9, notes = CASE WHEN ?10 = '' THEN notes ELSE ?10 END",
+        [t(p.uri), t(p.id), n(of), t(p.title), t(p.art), u(p.ms), n(p.day), u(p.no), yes(p.locked), t(p.notes)])?
+}
+
+/// The day a followed podcast's episodes count as new from: those of the last week, when it's just been followed.
+const NEW_DAYS: i64 = 7
+/// How often to look for new episodes: every six hours, or once a day when data is to be saved.
+const LOOK: i64 = 21600000
+
+/// Writes something about speech down, or answers it into `out`.
+fn Diary.say(mut d: Diary, x: strum.Say, w: When, mut out: Vec<strum.Told>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let reply: Option<strum.Said> = .None
+    match x {
+        .Place { part, ms } => {
+            let id = d.part(part)?
+            let len = if part.ms > 0 { part.ms } else { count(d.rows("SELECT ms FROM part WHERE id = ?", [n(id)])?, 0, 0) }
+            let done = strum.heard_out(ms, len, part.book)
+            d.run("UPDATE part SET at = ?, done = ?, heard = ?, fresh = 0, hidden = 0 WHERE id = ?", [u(ms), yes(done), n(w.ms), n(id)])?
+            d.keep("part", part.uri)?
+        }
+        .Spot { part, ms } => {
+            let id = d.part(part)?
+            // Close to the last one is the same place.
+            let last = d.rows("SELECT id, ms FROM spot WHERE part = ? ORDER BY at DESC, id DESC LIMIT 1", [n(id)])?
+            let near = last.len() > 0 && whole(last, 0, 1) - ms.to_i64() < 15000 && ms.to_i64() - whole(last, 0, 1) < 15000
+            if near { d.run("UPDATE spot SET ms = ?, at = ? WHERE id = ?", [u(ms), n(w.ms), n(whole(last, 0, 0))])? }
+            else { d.run("INSERT INTO spot(part, ms, at) VALUES(?, ?, ?)", [n(id), u(ms), n(w.ms)])? }
+            d.run("DELETE FROM spot WHERE part = ?1 AND id NOT IN (SELECT id FROM spot WHERE part = ?1 ORDER BY at DESC, id DESC LIMIT 12)", [n(id)])?
+        }
+        .Spoke { part, ms } => { let id = d.part(part)?; d.run("INSERT OR IGNORE INTO told(part, at) VALUES(?, ?)", [n(id), n(w.ms)])?; d.spoken(id, ms, w.day())?; let of = whole(d.rows("SELECT series FROM part WHERE id = ?", [n(id)])?, 0, 0); d.warm(of, part.of, ms, w)? }
+        .Done(uris, on) => {
+            for x in uris { d.run("UPDATE part SET done = ?1, at = CASE WHEN ?1 = 1 THEN at ELSE 0 END, fresh = 0, heard = CASE WHEN ?1 = 1 AND heard = 0 THEN ?2 ELSE heard END WHERE uri = ?3", [yes(on), n(w.ms), t(x)])?; d.settle_book(x)? }
+            reply = .Some(d.desk(w)?)
+        }
+        .AllDone(uri, on) => {
+            d.run("UPDATE part SET done = ?1, at = 0, fresh = 0 WHERE series = (SELECT id FROM series WHERE uri = ?2)", [yes(on), t(uri)])?
+            d.run("UPDATE series SET over = CASE WHEN book = 1 THEN ? ELSE 0 END WHERE uri = ?", [yes(on), t(uri)])?
+            reply = .Some(d.desk(w)?)
+        }
+        .Older(uri) => {
+            d.run("UPDATE part SET done = 1, fresh = 0 WHERE id IN (SELECT old.id FROM part AS old JOIN part AS this ON this.uri = ? JOIN series ON series.id = this.series WHERE old.series = this.series AND CASE WHEN series.book = 1 THEN old.no < this.no ELSE old.day < this.day END)", [t(uri)])?
+            reply = .Some(d.desk(w)?)
+        }
+        .Hide(uri, on) => { d.run("UPDATE part SET hidden = ? WHERE uri = ?", [yes(on), t(uri)])?; reply = .Some(d.desk(w)?) }
+        .Followed(all, book) => {
+            // Those no longer followed are kept, places and all; they only leave the shelf.
+            d.run("UPDATE series SET followed = 0 - followed WHERE book = ? AND followed > 0", [yes(book)])?
+            for i in 0..all.len() {
+                let id = d.series(all[i])?
+                d.run("UPDATE series SET followed = CASE WHEN followed < 0 THEN 0 - followed ELSE ? END WHERE id = ?", [n(w.ms - i.to_i64()), n(id)])?
+            }
+            d.run("UPDATE series SET followed = 0 WHERE followed < 0", [])?
+            d.run("UPDATE part SET fresh = 0 WHERE fresh = 1 AND series IN (SELECT id FROM series WHERE followed = 0)", [])?
+            reply = .Some(d.desk(w)?)
+        }
+        .Follow(series, on) => {
+            let id = d.series(series)?
+            d.run("UPDATE series SET followed = ? WHERE id = ?", [n(if on { w.ms } else { 0 }), n(id)])?
+            if on { if !series.book { d.run("UPDATE part SET fresh = 1 WHERE series = ? AND heard = 0 AND done = 0 AND day > ?", [n(id), n(w.day() - NEW_DAYS)])? } }
+            else { d.run("UPDATE part SET fresh = 0 WHERE series = ?", [n(id)])? }
+            reply = .Some(d.desk(w)?)
+        }
+        .Rules(uri, r) => { d.run("UPDATE series SET quiet = ?, ord = ?, intro = ?, outro = ? WHERE uri = ?", [yes(r.quiet), u(r.order), u(r.intro), u(r.outro), t(uri)])?; reply = .Some(d.desk(w)?) }
+        .Parts { series, parts, checked } => { if d.arrived(series, parts, checked, w)? { reply = .Some(d.desk(w)?) } }
+        .Queue(all) => d.keep("speech", std.json.encode(all))?
+        .Set(key, value) => d.keep(key, value)?
+        .Music(m) => d.keep("music", std.json.encode(m))?
+        .Fresh(uris, on) => { for x in uris { d.run("UPDATE part SET fresh = ? WHERE uri = ?", [yes(on), t(x)])? }; reply = .Some(d.desk(w)?) }
+        .Mark(part, ms) => {
+            let id = d.part(part)?
+            d.run("INSERT INTO bookmark(part, ms, note, at) VALUES(?, ?, '', ?)", [n(id), u(ms), n(w.ms)])?
+            reply = .Some(.Marked(strum.Mark { id: d.db.last_insert_rowid(), part: part.clone(), ms, at: w.ms }))
+        }
+        .MarkNote(id, words) => d.run("UPDATE bookmark SET note = ? WHERE id = ?", [t(words), n(id)])?
+        .Unmark(id) => d.run("DELETE FROM bookmark WHERE id = ?", [n(id)])?
+        // The thread with the disk does this one.
+        .Export(_) => {}
+        .Slept(uri, ms) => {
+            d.keep("sleep", uri)?
+            d.keep("sleep_ms", "${ms}")?
+            d.keep("sleep_at", "${w.ms}")?
+            d.run("INSERT INTO habit(uri, slot, heat) VALUES('strum:sleep', ?, 1) ON CONFLICT(uri, slot) DO UPDATE SET heat = heat + 1", [n(w.hour())])?
+        }
+        .Woke => d.keep("sleep", "")?
+        .Begin => {
+            let text = d.kept("speech")?
+            let queue: Vec<strum.Part> = try { std.json.decode<Vec<strum.Part>>(text)? } catch { std.json.Bad { .. } => [] }
+            // What was heard meanwhile is known better by the tables.
+            let now: Vec<strum.Part> = []
+            for x in queue { now.push(d.part_of(x.uri)? ?? x.clone()) }
+            let rest = d.kept("music")?
+            let music: Option<strum.Moment> = try { .Some(std.json.decode<strum.Moment>(rest)?) } catch { std.json.Bad { .. } => .None }
+            let last = d.kept("part")?
+            reply = .Some(.Begin { queue: now, now: if last.is_empty() { .None } else { d.part_of(last)? }, music, back: std.num.parse_u64(d.kept("back")?) ?? 15, ahead: std.num.parse_u64(d.kept("ahead")?) ?? 30, larger: std.num.parse_u64(d.kept("larger")?) ?? 0 })
+            out.push(.Said(d.desk(w)?))
+        }
+        .Front => reply = .Some(d.desk(w)?)
+        .Open(series) => {
+            let r = d.rows("SELECT ${SERIES}, id FROM series WHERE uri = ?", [t(series.uri)])?
+            let s = if r.len() > 0 { series_at(r, 0, worth(w.ms, MONTH)) } else { series.clone() }
+            let parts = d.parts("WHERE series.uri = ? ORDER BY part.day DESC, part.no, part.id LIMIT 5000", [t(series.uri)])?
+            let sum = d.rows("SELECT coalesce(sum(ms), 0), min(day) FROM spoken WHERE series = ? AND day > ?", [n(whole(r, 0, 16)), n(w.day() - 14)])?
+            let days = std.num.max(w.day() - whole(sum, 0, 1) + 1, 1)
+            reply = .Some(.Page { series: d.measured(s)?, parts, pace: if count(sum, 0, 0) == 0 { 0 } else { count(sum, 0, 0) / days.to_u64() } })
+        }
+        .Chapters(uri) => reply = .Some(.Chapters(uri.clone(), d.parts("WHERE series.uri = ? ORDER BY part.no LIMIT 2000", [t(uri)])?))
+        .Part(uri) => if d.part_of(uri)? is .Some(p) { reply = .Some(.Part(p)) }
+        .Marks(uri) => reply = .Some(.Marks(uri.clone(), d.marks(uri)?))
+        .Spots(uri) => {
+            let r = d.rows("SELECT spot.ms, spot.at FROM spot JOIN part ON part.id = spot.part WHERE part.uri = ? ORDER BY spot.at DESC, spot.id DESC", [t(uri)])?
+            let l: Vec<strum.Spot> = []
+            for i in 0..r.len() { l.push(strum.Spot { ms: count(r, i, 0), at: whole(r, i, 1) }) }
+            reply = .Some(.Spots(uri.clone(), l))
+        }
+        .Next(uri) => reply = .Some(.Next(uri.clone(), d.next(uri)?))
+        .Due(saver) => {
+            let r = d.rows("SELECT ${SERIES} FROM series WHERE book = 0 AND followed > 0 AND checked < ? ORDER BY checked > 0, heat DESC LIMIT 4", [n(w.ms - LOOK * (if saver { 4 } else { 1 }))])?
+            let l: Vec<strum.Series> = []
+            for i in 0..r.len() { l.push(series_at(r, i, 1.0)); d.run("UPDATE series SET checked = ? WHERE uri = ?", [n(w.ms), t(text(r, i, 0))])? }
+            reply = .Some(.Due(l))
+        }
+        .Fill => reply = .Some(.Fill(d.parts("WHERE part.fresh = 1 AND series.quiet = 0 AND part.done = 0 AND part.locked = 0 ORDER BY series.heat DESC, part.day DESC LIMIT 30", [])?))
+        .Fit(minutes) => reply = .Some(.Fit(minutes, d.parts("WHERE part.done = 0 AND part.locked = 0 AND series.book = 0 AND (part.at > 0 OR (series.followed > 0 AND part.day > ?)) ORDER BY part.at > 0 DESC, series.heat DESC, part.day DESC LIMIT 400", [n(w.day() - 120)])?))
+        .Find(no, words) => { let (a, b) = d.find_spoken(words, w)?; reply = .Some(.Found(no, a, b)) }
+        .Stats(span) => reply = .Some(.Stats(d.spoken_stats(span, w)?))
+    }
+    if reply is .Some(r) { out.push(.Said(r.clone())) }
+}
+fn When.hour(w: When) -> i64 { down(w.ms + w.zone * 1000, 3600000) % 24 }
+
+fn Diary.spoken(mut d: Diary, id: i64, ms: u64, day: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.run("UPDATE part SET time = time + ? WHERE id = ?", [u(ms), n(id)])?
+    let of = whole(d.rows("SELECT series FROM part WHERE id = ?", [n(id)])?, 0, 0)
+    d.run("INSERT INTO spoken(day, series, ms) VALUES(?, ?, ?) ON CONFLICT(day, series) DO UPDATE SET ms = ms + excluded.ms", [n(day), n(of), u(ms)])?
+}
+priv fn Diary.warm(mut d: Diary, id: i64, uri: str, ms: u64, w: When) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // An hour of it is worth what a song is.
+    let heat = worth(w.ms, MONTH) * ms.to_f64() / 3600000.0
+    d.run("UPDATE series SET heat = heat + ? WHERE id = ?", [f(heat), n(id)])?
+    if !uri.is_empty() { d.run("INSERT INTO habit(uri, slot, heat) VALUES(?, ?, ?) ON CONFLICT(uri, slot) DO UPDATE SET heat = heat + excluded.heat", [t(uri), n(w.slot()), f(heat)])? }
+}
+/// A book is finished with its last chapter.
+priv fn Diary.settle_book(mut d: Diary, part: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = d.rows("SELECT series.id, (SELECT done FROM part AS x WHERE x.series = series.id AND x.locked = 0 ORDER BY x.no DESC LIMIT 1), (SELECT count(*) FROM part AS x WHERE x.series = series.id), series.total FROM ${AMONG} WHERE part.uri = ? AND series.book = 1", [t(part)])?
+    if r.len() == 0 { return }
+    d.run("UPDATE series SET over = ? WHERE id = ?", [yes(whole(r, 0, 1) != 0 && count(r, 0, 2) >= count(r, 0, 3)), n(whole(r, 0, 0))])?
+}
+
+/// Parts as Spotify lists them now. True if some of them are new.
+priv fn Diary.arrived(mut d: Diary, series: strum.Series, parts: Vec<strum.Part>, checked: bool, w: When) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let of = d.series(series)?
+    let r = d.rows("SELECT followed, checked, (SELECT max(day) FROM part WHERE series = series.id) FROM series WHERE id = ?", [n(of)])?
+    let followed = whole(r, 0, 0) > 0
+    // Newer than the newest known, or of the last week if nothing's known.
+    let known = d.rows("SELECT count(*), coalesce(max(day), 0) FROM part WHERE series = ?", [n(of)])?
+    let from = if whole(known, 0, 0) > 0 { std.num.max(whole(known, 0, 1), w.day() - 60) } else { w.day() - NEW_DAYS }
+    let any = false
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        // Long notes are kept for the newest; those of old episodes are fetched when they're wanted.
+        if i >= 20 && parts.len() > 1 && p.notes.len() > 400 { p.notes = "" }
+        strum.adopt(mut p, w.ms)
+        let had = d.rows("SELECT at, heard, done FROM part WHERE uri = ?", [t(p.uri)])?
+        d.put_part(p, of)?
+        let untouched = had.len() == 0 || (whole(had, 0, 0) == 0 && whole(had, 0, 1) == 0 && whole(had, 0, 2) == 0)
+        if untouched && (p.at > 0 || p.done) { d.run("UPDATE part SET at = ?, done = ?, heard = ? WHERE uri = ?", [u(p.at), yes(p.done), n(p.heard), t(p.uri)])?; any = true; if p.done { d.settle_book(p.uri)? } }
+        else if had.len() == 0 && followed && !series.book && checked && p.day >= from { d.run("UPDATE part SET fresh = 1 WHERE uri = ?", [t(p.uri)])?; any = true }
+    }
+    if checked { d.run("UPDATE series SET checked = ? WHERE id = ?", [n(w.ms), n(of)])? }
+    any || series.book
+}
+
+/// A book with its length, and how far into it one is.
+priv fn Diary.measured(mut d: Diary, s: strum.Series) -> strum.Series needs { std.sys.Fs } fails { bsqlite.Error } {
+    let x = s.clone()
+    let r = d.rows("SELECT coalesce(sum(part.ms), 0), coalesce(sum(CASE WHEN part.done = 1 THEN 0 ELSE max(part.ms - part.at, 0) END), 0), coalesce(sum(part.fresh), 0), coalesce(max(part.day), 0), coalesce(max(part.heard), 0), count(*), coalesce(min(part.locked), 0) FROM ${AMONG} WHERE series.uri = ?", [t(s.uri)])?
+    x.ms = count(r, 0, 0)
+    x.left = count(r, 0, 1)
+    x.fresh = count(r, 0, 2)
+    x.newest = whole(r, 0, 3)
+    x.begun = whole(r, 0, 4) > 0
+    x.locked = s.book && whole(r, 0, 5) > 0 && whole(r, 0, 6) != 0
+    x
+}
+
+/// The episode or chapter that makes sense after this one.
+priv fn Diary.next(mut d: Diary, uri: str) -> Option<strum.Part> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = d.rows("SELECT part.series, part.day, part.no, series.book, series.uri FROM ${AMONG} WHERE part.uri = ?", [t(uri)])?
+    if r.len() == 0 { return .None }
+    let s = d.rows("SELECT ${SERIES} FROM series WHERE id = ?", [n(whole(r, 0, 0))])?
+    let series = series_at(s, 0, 1.0)
+    let l: Vec<strum.Part> = []
+    if series.book { l = d.parts("WHERE part.series = ? AND part.no > ? AND part.locked = 0 ORDER BY part.no LIMIT 1", [n(whole(r, 0, 0)), n(whole(r, 0, 2))])?; return if l.len() > 0 { .Some(l[0].clone()) } else { .None } }
+    let all = if series.total <= 60 { d.parts("WHERE part.series = ?", [n(whole(r, 0, 0))])? } else { [] }
+    if strum.oldest_first(series, all) { l = d.parts("WHERE part.series = ? AND part.done = 0 AND part.locked = 0 AND part.uri <> ? AND part.day >= ? ORDER BY part.day, part.id DESC LIMIT 1", [n(whole(r, 0, 0)), t(uri), n(whole(r, 0, 1))])? }
+    if l.is_empty() {
+        // The newest not heard: of the same podcast, and then of any that's followed.
+        l = d.parts("WHERE part.done = 0 AND part.locked = 0 AND part.uri <> ?1 AND (part.fresh = 1 OR (part.series = ?2 AND part.day >= ?3)) ORDER BY part.series = ?2 DESC, series.heat DESC, part.day DESC LIMIT 1", [t(uri), n(whole(r, 0, 0)), n(whole(r, 0, 1))])?
+    }
+    if l.len() > 0 { .Some(l[0].clone()) } else { .None }
+}
+
+/// All that the first screens show of speech.
+fn Diary.desk(mut d: Diary, w: When) -> strum.Said needs { std.sys.Fs } fails { bsqlite.Error } {
+    let now = worth(w.ms, MONTH)
+    let desk = strum.Desk {}
+    // Half-finished: books by their place among the chapters, episodes by their own. After six weeks they're let go of.
+    let r = d.parts("WHERE part.heard > ? AND part.hidden = 0 AND (series.book = 1 OR (part.done = 0 AND part.at > 20000)) ORDER BY part.heard DESC, part.no DESC LIMIT 60", [n(w.ms - 42 * 86400000)])?
+    let habits: Map<str, f64> = Map.new()
+    let h = d.rows("SELECT uri, sum(heat) FROM habit WHERE slot = ? AND uri LIKE 'spotify:show:%' GROUP BY uri", [n(w.slot())])?
+    for i in 0..h.len() { habits.put(text(h, i, 0), real(h, i, 1)) }
+    let ranked: Vec<(f64, strum.Part)> = []
+    let seen: Map<str, bool> = Map.new()
+    let book_first = true
+    for x in r {
+        let p = x.clone()
+        if p.book {
+            if seen.contains(p.of) { continue }
+            seen.put(p.of.clone(), true)
+            // A finished chapter leaves the book at the next one.
+            if p.done {
+                let l = d.parts("WHERE series.uri = ? AND part.no > ? AND part.done = 0 AND part.locked = 0 ORDER BY part.no LIMIT 1", [t(p.of), u(p.no)])?
+                if l.is_empty() { continue }
+                let heard = p.heard
+                p = l[0].clone()
+                p.heard = heard
+            }
+        }
+        let old = (w.ms - p.heard).to_f64() / 86400000.0
+        let score = std.f64.exp2(0.0 - old / 7.0) * (1.0 + 4.0 * std.num.min((habits.get(p.of) ?? 0.0) / now, 3.0))
+        // The book being read has the first place, whatever the hour.
+        if p.book && book_first { book_first = false; score += 1000.0 }
+        ranked.push((score, p))
+    }
+    ranked.sort_by { a, b => let (x, _) = a; let (y, _) = b; if x > y { .Less } else if x < y { .Greater } else { .Equal } }
+    for (_, p) in ranked { if desk.going.len() < 12 { desk.going.push(p.clone()) } }
+    let s = d.rows("SELECT ${SERIES} FROM series WHERE book = 0 AND followed > 0 ORDER BY followed DESC LIMIT 500", [])?
+    let sums = d.rows("SELECT series.uri, sum(part.fresh), max(part.day) FROM ${AMONG} WHERE series.book = 0 AND series.followed > 0 GROUP BY series.id", [])?
+    let at: Map<str, u64> = Map.new()
+    for i in 0..sums.len() { at.put(text(sums, i, 0), i) }
+    for i in 0..s.len() {
+        let x = series_at(s, i, now)
+        let k = at.get(x.uri) ?? sums.len()
+        if k < sums.len() { x.fresh = count(sums, k, 1); x.newest = whole(sums, k, 2) }
+        x.about = ""
+        desk.shows.push(x)
+    }
+    let b = d.rows("SELECT ${SERIES} FROM series WHERE book = 1 AND (followed > 0 OR id IN (SELECT series FROM part WHERE heard > 0)) ORDER BY heat DESC, followed DESC LIMIT 200", [])?
+    for i in 0..b.len() { let x = d.measured(series_at(b, i, now))?; x.about = ""; desk.books.push(x) }
+    desk.inbox = d.parts("WHERE part.fresh = 1 AND series.quiet = 0 AND series.followed > 0 ORDER BY part.day DESC, part.id LIMIT 200", [])?
+    let bed = d.rows("SELECT coalesce(sum(heat), 0) FROM habit WHERE uri = 'strum:sleep' AND slot IN (?, ?)", [n(w.hour()), n((w.hour() + 23) % 24)])?
+    desk.bed = real(bed, 0, 0).to_u64()
+    // Hours after the timer, if the sound went on past where it was set.
+    let uri = d.kept("sleep")?
+    if !uri.is_empty() {
+        let since = w.ms - (std.num.parse_i64(d.kept("sleep_at")?) ?? 0)
+        let ms = std.num.parse_u64(d.kept("sleep_ms")?) ?? 0
+        if since > 3 * 3600000 && since < 20 * 3600000 { if d.part_of(uri)? is .Some(p) { if p.at > ms + 60000 || p.done { let q = p.clone(); q.at = ms; q.notes = ""; desk.woke = .Some(q) } } }
+    }
+    .Front(desk)
+}
+
+fn Diary.marks(mut d: Diary, of: str) -> Vec<strum.Mark> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = d.rows("SELECT ${PART}, bookmark.id, bookmark.ms, bookmark.note, bookmark.at FROM bookmark JOIN part ON part.id = bookmark.part JOIN series ON series.id = part.series WHERE ?1 = '' OR series.uri = ?1 ORDER BY series.id, CASE WHEN series.book = 1 THEN part.no ELSE 0 - part.day END, bookmark.ms", [t(of)])?
+    let out: Vec<strum.Mark> = []
+    for i in 0..r.len() { out.push(strum.Mark { part: part_at(r, i), id: whole(r, i, 15), ms: count(r, i, 16), note: text(r, i, 17), at: whole(r, i, 18) }) }
+    out
+}
+/// The bookmarks as text for other apps, and a name for the file. Empty if there are none.
+pub fn Diary.export(mut d: Diary, of: str) -> (str, str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let all = d.marks(of)?
+    if all.is_empty() { return ("", "") }
+    let out = ""
+    let (series, part) = ("", "")
+    for m in all {
+        if m.part.series != series { out = "${out}${if out.is_empty() { "" } else { "\n" }}${m.part.series}\n"; series = m.part.series.clone(); part = "" }
+        if m.part.uri != part { out = "${out}\n  ${m.part.title}\n"; part = m.part.uri.clone() }
+        out = "${out}    ${strum.clock(m.ms)}${if m.note.is_empty() { "" } else { "  ${m.note}" }}\n        ${strum.link_at(m.part.uri, m.ms)}\n"
+    }
+    let name = std.bytes.Bytes.new()
+    for i in 0..series.len() { let b = series.byte(i); name.push_byte(if b == '/' || b < ' ' { ' ' } else { b }) }
+    ("Bookmarks${if of.is_empty() { "" } else { " in ${name.to_str() ?? "a podcast"}" }}.txt", out)
+}
+
+fn Diary.find_spoken(mut d: Diary, words: str, w: When) -> (Vec<strum.Series>, Vec<strum.Part>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (a, b) = ("", "")
+    let args: Vec<bsqlite.OwnedVal> = []
+    for x in words.trim().split(" ") {
+        if x.is_empty() || args.len() >= 6 { continue }
+        args.push(t("%${x.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"))
+        let k = args.len()
+        a = "${a} AND (title LIKE ?${k} ESCAPE '\\' OR by LIKE ?${k} ESCAPE '\\' OR narrator LIKE ?${k} ESCAPE '\\')"
+        b = "${b} AND (part.title LIKE ?${k} ESCAPE '\\' OR series.title LIKE ?${k} ESCAPE '\\')"
+    }
+    if args.is_empty() { return ([], []) }
+    let r = d.rows("SELECT ${SERIES} FROM series WHERE uri <> 'strum:unknown' AND (followed > 0 OR heat > 0)${a} ORDER BY followed > 0 DESC, heat DESC LIMIT 5", args)?
+    let l: Vec<strum.Series> = []
+    for i in 0..r.len() { let x = d.measured(series_at(r, i, worth(w.ms, MONTH)))?; x.about = ""; l.push(x) }
+    // Heard ones first, as those are what one looks for by half a memory.
+    (l, d.parts("WHERE series.book = 0 AND (part.heard > 0 OR part.time > 0 OR series.followed > 0)${b} ORDER BY part.heard DESC, part.time > 0 DESC, part.day DESC LIMIT 8", args)?)
+}
+
+fn Diary.spoken_stats(mut d: Diary, span: strum.Span, w: When) -> strum.SpokenStats needs { std.sys.Fs } fails { bsqlite.Error } {
+    let from = match span { .Week => w.day() - 6, .Month => w.day() - 29, .Year => w.day() - 364, .Ever => -1000000 }
+    let out = strum.SpokenStats {}
+    let r = d.rows("SELECT series.book, sum(spoken.ms) FROM spoken JOIN series ON series.id = spoken.series WHERE spoken.day >= ? GROUP BY series.book", [n(from)])?
+    for i in 0..r.len() { if whole(r, i, 0) != 0 { out.books = count(r, i, 1) } else { out.podcasts = count(r, i, 1) } }
+    let s = d.rows("SELECT series.title, sum(spoken.ms) FROM spoken JOIN series ON series.id = spoken.series WHERE spoken.day >= ? AND series.book = 0 GROUP BY series.id ORDER BY 2 DESC LIMIT 5", [n(from)])?
+    for i in 0..s.len() { out.shows.push(strum.Use { key: text(s, i, 0), uses: 0, score: real(s, i, 1) }) }
+    let b = d.rows("SELECT ${SERIES} FROM series WHERE book = 1 AND over = 1 AND (SELECT max(heard) FROM part WHERE part.series = series.id) >= ? ORDER BY heat DESC LIMIT 50", [n(if span is .Ever { 0 } else { from * 86400000 })])?
+    for i in 0..b.len() { out.finished.push(series_at(b, i, 1.0)) }
+    out
+}
+
+/// One play of an episode or a chapter from an imported history. False if it was here already.
+fn Diary.old_spoken(mut d: Diary, move p: strum.Part, at: i64, ms: u64, ended: bool, w: When) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if p.of.is_empty() {
+        let r = d.rows("SELECT uri FROM series WHERE title = ? AND book = 0 LIMIT 1", [t(p.series)])?
+        p.of = if r.len() > 0 { text(r, 0, 0) } else { "strum:heard:${p.series}" }
+    }
+    let id = d.part(p)?
+    if d.rows("SELECT 1 FROM told WHERE part = ? AND at BETWEEN ? AND ? LIMIT 1", [n(id), n(at - 60000), n(at + 60000)])?.len() > 0 { return false }
+    d.run("INSERT INTO told(part, at) VALUES(?, ?)", [n(id), n(at)])?
+    d.spoken(id, ms, w.at_day(at))?
+    d.run("UPDATE series SET heat = heat + ? WHERE id = (SELECT series FROM part WHERE id = ?)", [f(worth(at, MONTH) * ms.to_f64() / 3600000.0), n(id)])?
+    if ended { d.run("UPDATE part SET done = 1, heard = max(heard, ?) WHERE id = ? AND (heard = 0 OR heard < ?)", [n(at), n(id), n(at)])? }
+    true
+}

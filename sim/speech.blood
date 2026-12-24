@@ -1,0 +1,151 @@
+/// Podcasts and audiobooks: their rows, how the Web API tells of them, and how far each listener got.
+namespace strum.sim
+
+/// A podcast or a book.
+@derive(std.Json) pub struct Show {
+    pub id: str, pub name: str, pub by: str, pub narrator: str, pub about: str, pub book: bool
+    /// Newest first for a podcast, in order for a book.
+    pub parts: Vec<str>
+}
+@derive(std.Json) pub struct Talk { pub id: str, pub name: str, pub show: str, pub ms: u64, pub date: str, pub number: u64, pub notes: str, pub locked: bool }
+@derive(std.Json) pub struct Place { pub ms: u64, pub done: bool }
+
+/// Speech is taken as heard with this much left.
+const CREDITS: u64 = 30000
+
+/// Notes how far the listener is in what's on, as Spotify does for every speaker.
+pub fn Sim.mark_place(mut s: Sim, user: str, p: Player) {
+    if p.at >= p.list.len() { return }
+    let id = p.list[p.at].clone()
+    if s.db.talks.get(id) is .Some(t) { if p.ms > 0 { s.db.put("place", "${user}/${id}", std.json.encode(Place { ms: p.ms, done: p.ms + CREDITS >= t.ms })) } }
+}
+pub fn Sim.finished(mut s: Sim, user: str, id: str) { if s.db.talks.get(id) is .Some(_) { s.db.put("place", "${user}/${id}", std.json.encode(Place { ms: 0, done: true })) } }
+pub fn Sim.place_of(s: Sim, user: str, id: str) -> u64 { if s.db.places.get("${user}/${id}") is .Some(p) { p.ms } else { 0 } }
+
+priv fn people(mut j: J, k: str, name: str) { j.key(k); j.arr(); if !name.is_empty() { j.obj(); j.s("name", name); j.end() }; j.done() }
+priv fn unmarked(html: str) -> str { html.replace("<p>", "").replace("</p>", "\n").replace("<br/>", "\n").clone() }
+
+fn Sim.show(s: Sim, mut j: J, w: Show) {
+    j.obj()
+    let kind = if w.book { "audiobook" } else { "show" }
+    j.s("description", unmarked(w.about)); j.s("html_description", w.about)
+    j.b("explicit", false)
+    j.key("external_urls"); j.obj(); j.s("spotify", "https://open.spotify.com/show/${w.id}"); j.end()
+    j.s("href", "https://api.spotify.com/v1/${kind}s/${w.id}")
+    j.s("id", w.id)
+    s.images(mut j, w.id)
+    j.key("languages"); j.arr(); j.str("en"); j.done()
+    j.s("media_type", "audio"); j.s("name", w.name); j.s("type", kind); j.s("uri", "spotify:show:${w.id}")
+    if w.book { people(mut j, "authors", w.by); people(mut j, "narrators", w.narrator); j.s("edition", "Unabridged"); j.n("total_chapters", w.parts.len()) }
+    else { j.s("publisher", w.by); j.n("total_episodes", w.parts.len()) }
+    j.end()
+}
+/// An episode or a chapter; the places need a right of their own, and are left out without it.
+fn Sim.talk(s: Sim, mut j: J, id: str, whole: bool) {
+    let .Some(t) = s.db.talks.get(id) else { j.nil(); return }
+    let .Some(w) = s.db.shows.get(t.show) else { j.nil(); return }
+    let kind = if w.book { "chapter" } else { "episode" }
+    j.obj()
+    j.s("description", unmarked(t.notes)); j.s("html_description", t.notes)
+    j.n("duration_ms", t.ms); j.b("explicit", false)
+    j.key("external_urls"); j.obj(); j.s("spotify", "https://open.spotify.com/episode/${id}"); j.end()
+    j.s("href", "https://api.spotify.com/v1/${kind}s/${id}")
+    j.s("id", id)
+    s.images(mut j, w.id)
+    j.b("is_playable", !t.locked)
+    if t.locked { j.key("restrictions"); j.obj(); j.s("reason", if w.book { "payment_required" } else { "market" }); j.end() }
+    if w.book { j.n("chapter_number", t.number) }
+    j.s("name", t.name); j.s("release_date", t.date); j.s("release_date_precision", "day")
+    if !s.reader.is_empty() {
+        let p = s.db.places.get("${s.reader}/${id}") ?? Place { ms: 0, done: false }
+        j.key("resume_point"); j.obj(); j.b("fully_played", p.done); j.n("resume_position_ms", p.ms); j.end()
+    }
+    j.s("type", kind); j.s("uri", "spotify:episode:${id}")
+    if whole { j.key(if w.book { "audiobook" } else { "show" }); s.show(mut j, w) }
+    j.end()
+}
+
+/// `20811` to `2026-12-24`.
+pub fn date_of(day: i64) -> str {
+    let z = day + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+    "${y}-${if m < 10 { "0" } else { "" }}${m}-${if d < 10 { "0" } else { "" }}${d}"
+}
+
+// --- The starting library ---
+
+/// The day the newest episodes are from: Christmas Eve of 2026.
+const LAST: i64 = 20811
+const MINUTE: u64 = 60000
+
+priv fn put_show(mut db: Db, name: str, by: str, narrator: str, about: str, book: bool, talks: Vec<Talk>) -> str {
+    let id = id_for("show ${name}")
+    let parts: Vec<str> = []
+    for x in talks { let t = x.clone(); t.show = id.clone(); parts.push(t.id.clone()); db.put("talk", t.id, std.json.encode(t)) }
+    db.put("show", id, std.json.encode(Show { id: id.clone(), name: name.clone(), by: by.clone(), narrator: narrator.clone(), about: about.clone(), book, parts }))
+    id
+}
+priv fn one(show: str, name: str, ms: u64, day: i64, number: u64, notes: str) -> Talk { Talk { id: id_for("talk ${show} ${number} ${name}"), name: name.clone(), show: "", ms, date: date_of(day), number, notes: notes.clone(), locked: false } }
+
+const SALT: [str; 8] = ["The Ferry", "Low Water", "Two Lanterns", "What the Keeper Saw", "The Second Boat", "Fog", "The Ledger", "High Water"]
+const KITCHEN: [str; 12] = ["Why Bread Rises", "Salt, Fat and Physics", "The Trouble with Eggs", "Cold Coffee", "Burnt on Purpose", "Knives", "The Onion Problem", "Rice, Three Ways", "Sour", "What Smoke Does", "Butter", "Leftovers"]
+const TIDE: [str; 9] = ["Prologue", "The Harbor Wall", "A Letter Unsent", "Spring Tide", "The Bell", "Nets", "Low Lights", "The Long Crossing", "Epilogue"]
+
+/// Shows and books, and those the demo listener follows.
+pub fn seed_speech(mut db: Db) -> (Vec<str>, Vec<str>) {
+    // Told in order, in two seasons.
+    let salt: Vec<Talk> = []
+    for i in 0..8u64 {
+        let k = 7 - i
+        let (season, n) = (k / 4 + 1, k % 4 + 1)
+        salt.push(one("salt", "S${season} E${n}: ${SALT[k]}", (31 + k * 3) * MINUTE, LAST - 3 - i.to_i64() * 7, k + 1, "<p>A keeper goes missing, and the light stays on.</p><p>Written and read by the Salt Road company.</p>"))
+    }
+    salt.push(one("salt", "Introducing: Salt Road", 2 * MINUTE, LAST - 70, 0, "<p>Coming this autumn.</p>"))
+    let a = put_show(mut db, "Salt Road", "Lantern House", "", "<p>A mystery in eight parts, told from the beginning.</p>", false, salt)
+    // Every day, for months.
+    let brief: Vec<Talk> = []
+    for i in 0..130u64 { let d = date_of(LAST - i.to_i64()); brief.push(one("brief", "Morning Brief for ${d}", (9 + i % 4) * MINUTE, LAST - i.to_i64(), 130 - i, "<p>What happened, in ten minutes.</p>")) }
+    let b = put_show(mut db, "Morning Brief", "City Radio", "", "<p>The news, every day at six.</p>", false, brief)
+    // Weekly, with chapters in its notes.
+    let kitchen: Vec<Talk> = []
+    for i in 0..12u64 {
+        kitchen.push(one("kitchen", KITCHEN[i], (42 + i) * MINUTE, LAST - 1 - i.to_i64() * 7, 12 - i, "<p>This week: ${KITCHEN[i]}. More at <a href=\"https://kitchen.example/notes?week=${12 - i}&amp;from=app\">our notes</a>.</p><p>(00:00) Hello<br/>(03:20) The experiment<br/>(18:45) What went wrong<br/>(33:10) Your questions</p>"))
+    }
+    let c = put_show(mut db, "Kitchen Science", "Ada Vale", "", "<p>Two people, one stove and a thermometer.</p>", false, kitchen)
+    // Not followed; there to be found.
+    let deep: Vec<Talk> = []
+    for i in 0..5u64 { deep.push(one("deep", "The Night Sky in ${["May", "April", "March", "February", "January"][i]}", (55 + i) * MINUTE, LAST - 200 - i.to_i64() * 30, 5 - i, "<p>What to look for, and where.</p>")) }
+    let _ = put_show(mut db, "Deep Field", "Observatory Hill", "", "<p>Looking up, once a month.</p>", false, deep)
+    let tide: Vec<Talk> = []
+    for i in 0..9u64 { tide.push(one("tide", TIDE[i], if i == 0 || i == 8 { 6 * MINUTE } else { (38 + i * 5) * MINUTE }, LAST - 900, i, "")) }
+    let x = put_show(mut db, "The Tide Keeper (Harbor Chronicles, Book 1)", "Maren Holt", "Joss Reed", "<p>A lighthouse, a debt, and the winter that settled both.</p>", true, tide)
+    let door: Vec<Talk> = []
+    for i in 0..14u64 { door.push(one("door", "Chapter ${i + 1}", (29 + i % 5 * 4) * MINUTE, LAST - 400, i + 1, "")) }
+    let y = put_show(mut db, "The Salt Door (Harbor Chronicles, Book 2)", "Maren Holt", "Joss Reed", "<p>Three years on, the light fails again.</p>", true, door)
+    let north: Vec<Talk> = []
+    for i in 0..6u64 { let t = one("north", "Letter ${i + 1}", 25 * MINUTE, LAST - 100, i + 1, ""); t.locked = true; north.push(t) }
+    let _ = put_show(mut db, "Letters to the North", "Ines Aubrey", "Ines Aubrey", "<p>Not in every plan.</p>", true, north)
+    ([a, b, c], [x, y])
+}
+/// One more episode of a podcast, as if it had just come out.
+pub fn air(mut db: Db, name: str, title: str, day: i64) -> str {
+    for w in db.shows.all() {
+        if w.name != name || w.book { continue }
+        let t = one(name, title, 25 * MINUTE, day, w.parts.len() + 1, "<p>Just out.</p>")
+        t.show = w.id.clone()
+        let x = w.clone()
+        x.parts = [t.id.clone()]
+        for p in w.parts { x.parts.push(p.clone()) }
+        db.put("talk", t.id, std.json.encode(t))
+        db.put("show", x.id, std.json.encode(x))
+        return "spotify:episode:${t.id}"
+    }
+    ""
+}

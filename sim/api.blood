@@ -30,7 +30,7 @@ priv fn need(method: str, path: str) -> str {
     if path.starts_with("/v1/me/top") { return "user-top-read" }
     if path == "/v1/me/playlists" { return "playlist-read-private" }
     if path == "/v1/me/library" { return "user-library-modify" }
-    if path == "/v1/me/tracks" || path == "/v1/me/albums" || path == "/v1/me/library/contains" { return "user-library-read" }
+    if path == "/v1/me/tracks" || path == "/v1/me/albums" || path == "/v1/me/library/contains" || path == "/v1/me/shows" || path == "/v1/me/episodes" || path == "/v1/me/audiobooks" { return "user-library-read" }
     ""
 }
 
@@ -51,7 +51,7 @@ priv fn Sim.artists(s: Sim, mut j: J, ids: Vec<str>) {
     }
     j.done()
 }
-priv fn Sim.images(s: Sim, mut j: J, id: str) {
+fn Sim.images(s: Sim, mut j: J, id: str) {
     j.key("images"); j.arr()
     for side in [640u64, 300u64, 64u64] { j.obj(); j.s("url", "${s.base}/i.scdn.co/image/${side}-${id}"); j.n("height", side); j.n("width", side); j.end() }
     j.done()
@@ -70,6 +70,7 @@ priv fn Sim.album(s: Sim, mut j: J, a: Album, whole: bool) {
     j.end()
 }
 priv fn Sim.track(s: Sim, mut j: J, id: str, album: bool) {
+    if s.db.talks.get(id) is .Some(_) { s.talk(mut j, id, true); return }
     let .Some(t) = s.db.tracks.get(id) else { j.nil(); return }
     j.obj()
     if album { if s.db.albums.get(t.album) is .Some(a) { j.key("album"); s.album(mut j, a, false) } }
@@ -103,10 +104,10 @@ priv fn Sim.playlist(s: Sim, mut j: J, p: Playlist) {
     j.end()
 }
 
-@derive(Copy, Eq) priv enum Wrap { Bare, Full, Track, Item, Played, Album, SavedAlbum, Playlist }
+@derive(Copy, Eq) priv enum Wrap { Bare, Full, Track, Item, Played, Album, SavedAlbum, Playlist, Talk, SavedTalk, Show, SavedShow }
 
 /// One page of Spotify's paging object.
-priv fn Sim.page(s: Sim, mut j: J, ids: Vec<str>, offset: u64, limit: u64, path: str, wrap: Wrap) {
+fn Sim.page(s: Sim, mut j: J, ids: Vec<str>, offset: u64, limit: u64, path: str, wrap: Wrap) {
     let end = std.num.min(offset + limit, ids.len())
     j.obj()
     j.s("href", "https://api.spotify.com${path}?offset=${offset}&limit=${limit}")
@@ -122,6 +123,10 @@ priv fn Sim.page(s: Sim, mut j: J, ids: Vec<str>, offset: u64, limit: u64, path:
             .Played => { j.obj(); j.key("track"); s.track(mut j, id, true); j.s("played_at", "2026-12-20T18:00:00Z"); j.key("context"); j.nil(); j.end() },
             .Album => if s.db.albums.get(id) is .Some(a) { s.album(mut j, a, false) } else { j.nil() },
             .SavedAlbum => { j.obj(); j.s("added_at", "2026-11-02T09:30:00Z"); j.key("album"); if s.db.albums.get(id) is .Some(a) { s.album(mut j, a, true) } else { j.nil() }; j.end() },
+            .Talk => s.talk(mut j, id, false),
+            .SavedTalk => { j.obj(); j.s("added_at", "2026-11-02T09:30:00Z"); j.key("episode"); s.talk(mut j, id, true); j.end() },
+            .Show => if s.db.shows.get(id) is .Some(w) { s.show(mut j, w) } else { j.nil() },
+            .SavedShow => { j.obj(); j.s("added_at", "2026-11-02T09:30:00Z"); j.key("show"); if s.db.shows.get(id) is .Some(w) { s.show(mut j, w) } else { j.nil() }; j.end() },
             .Playlist => if s.db.playlists.get(id) is .Some(p) { s.playlist(mut j, p) } else { j.nil() },
         }
         i += 1
@@ -161,20 +166,27 @@ pub fn Sim.api(mut s: Sim, q: Req) -> Res {
     }
     if s.db.trips("garbage") { return Res { kind: "text/html", body: bytes_of("<html><body>upstream connect error") } }
     let user = match s.caller(q, need(q.method, q.path)) { .Ok { value } => value, .Err { error } => return error }
+    // Places in podcasts and books are told only to those with the right to them.
+    let auth = q.header("authorization")
+    let may = if s.db.accesses.get(auth[7..auth.len()]) is .Some(g) { " ${g.scopes} ".contains(" user-read-playback-position ") } else { false }
+    s.reader = if may { user.clone() } else { "" }
     let j = J.new()
     let limit = std.num.parse_u64(if q.arg("limit").is_empty() { "20" } else { q.arg("limit") }) ?? 0
     let offset = std.num.parse_u64(if q.arg("offset").is_empty() { "0" } else { q.arg("offset") }) ?? 0
     if limit == 0 || limit > 50 { return problem(400, "Invalid limit") }
     let shelf = s.shelf(user)
     if q.path == "/v1/me/library" {
+        if q.arg("uris").split(",").len() > 40 { return problem(400, "Too many uris requested") }
         for uri in q.arg("uris").split(",") {
             let id = tail_id(uri)
-            let songs = uri.contains(":track:")
-            let list = if songs { shelf.songs.clone() } else { shelf.albums.clone() }
+            let kind: u64 = if uri.contains(":track:") { 0 } else if uri.contains(":episode:") { 1 } else if uri.contains(":show:") || uri.contains(":audiobook:") { 2 } else { 3 }
+            // A book goes among the books, whichever address it's given by.
+            if kind == 2 { if s.db.shows.get(id) is .Some(w) { if w.book { kind = 4 } } else { return problem(404, "Resource not found") } }
+            let list = match kind { 0 => shelf.songs.clone(), 1 => shelf.talks.clone(), 2 => shelf.shows.clone(), 3 => shelf.albums.clone(), _ => shelf.books.clone() }
             let next: Vec<str> = []
             if q.method == "PUT" { next.push(id.clone()) }
             for x in list { if x != id { next.push(x.clone()) } }
-            if songs { shelf.songs = next } else { shelf.albums = next }
+            match kind { 0 => shelf.songs = next, 1 => shelf.talks = next, 2 => shelf.shows = next, 3 => shelf.albums = next, _ => shelf.books = next }
         }
         if q.method != "PUT" && q.method != "DELETE" { return problem(405, "Method not allowed") }
         s.db.put("shelf", user, std.json.encode(shelf))
@@ -192,6 +204,9 @@ pub fn Sim.api(mut s: Sim, q: Req) -> Res {
         },
         "/v1/me/tracks" => s.page(mut j, shelf.songs, offset, limit, q.path, .Track),
         "/v1/me/albums" => s.page(mut j, shelf.albums, offset, limit, q.path, .SavedAlbum),
+        "/v1/me/shows" => s.page(mut j, shelf.shows, offset, limit, q.path, .SavedShow),
+        "/v1/me/audiobooks" => s.page(mut j, shelf.books, offset, limit, q.path, .Show),
+        "/v1/me/episodes" => s.page(mut j, shelf.talks, offset, limit, q.path, .SavedTalk),
         "/v1/me/top/tracks" => s.page(mut j, shelf.songs, offset, limit, q.path, .Full),
         "/v1/me/player/recently-played" => s.page(mut j, shelf.recent, 0, limit, q.path, .Played),
         "/v1/me/playlists" => {
@@ -201,7 +216,7 @@ pub fn Sim.api(mut s: Sim, q: Req) -> Res {
         },
         "/v1/me/library/contains" => {
             j.arr()
-            for uri in q.arg("uris").split(",") { j.bool(shelf.songs.contains(tail_id(uri)) || shelf.albums.contains(tail_id(uri))) }
+            for uri in q.arg("uris").split(",") { j.bool(shelf.songs.contains(tail_id(uri)) || shelf.albums.contains(tail_id(uri)) || shelf.shows.contains(tail_id(uri)) || shelf.books.contains(tail_id(uri)) || shelf.talks.contains(tail_id(uri))) }
             j.done()
         },
         "/v1/me/player/devices" => {
@@ -231,8 +246,10 @@ pub fn Sim.api(mut s: Sim, q: Req) -> Res {
             if p.context.is_empty() { j.nil() } else { j.obj(); j.s("uri", p.context); j.end() }
             j.n("progress_ms", p.ms)
             j.key("item")
-            if p.at < p.list.len() { s.track(mut j, p.list[p.at], true) } else { j.nil() }
-            j.s("currently_playing_type", "track"); j.b("is_playing", p.playing)
+            let speech = if p.at < p.list.len() { s.db.talks.get(p.list[p.at]) is .Some(_) } else { false }
+            // Episodes are only shown to those who say they know them.
+            if p.at < p.list.len() && (!speech || q.arg("additional_types").contains("episode")) { s.track(mut j, p.list[p.at], true) } else { j.nil() }
+            j.s("currently_playing_type", if speech { "episode" } else { "track" }); j.b("is_playing", p.playing)
             j.end()
         },
         "/v1/search" => {
@@ -260,6 +277,14 @@ pub fn Sim.api(mut s: Sim, q: Req) -> Res {
                         for p in s.db.playlists.all() { if hits(p.name, words) { ids.push(p.id.clone()) } }
                         j.key("playlists"); s.page(mut j, ids, offset, limit, q.path, .Playlist)
                     },
+                    "show" | "audiobook" => {
+                        for w in s.db.shows.all() { if w.book == (kind == "audiobook") && hits("${w.name} ${w.by}", words) { ids.push(w.id.clone()) } }
+                        j.key("${kind}s"); s.page(mut j, ids, offset, limit, q.path, .Show)
+                    },
+                    "episode" => {
+                        for t in s.db.talks.all() { let name = if s.db.shows.get(t.show) is .Some(w) { if w.book { continue }; w.name } else { "" }; if hits("${t.name} ${name}", words) { ids.push(t.id.clone()) } }
+                        j.key("episodes"); s.page(mut j, ids, offset, limit, q.path, .Talk)
+                    },
                     _ => return problem(400, "Bad search type field ${kind}"),
                 }
             }
@@ -273,6 +298,9 @@ pub fn Sim.api(mut s: Sim, q: Req) -> Res {
             match (parts[2], more) {
                 ("albums", "") => { let .Some(a) = s.db.albums.get(id) else { return problem(404, "Resource not found") }; s.album(mut j, a, true) },
                 ("albums", "tracks") => { let .Some(a) = s.db.albums.get(id) else { return problem(404, "Resource not found") }; s.page(mut j, a.tracks, offset, limit, q.path, .Bare) },
+                ("shows", "") | ("audiobooks", "") => { let .Some(w) = s.db.shows.get(id) else { return problem(404, "Resource not found") }; if w.book != (parts[2] == "audiobooks") { return problem(404, "Resource not found") }; s.show(mut j, w) },
+                ("shows", "episodes") | ("audiobooks", "chapters") => { let .Some(w) = s.db.shows.get(id) else { return problem(404, "Resource not found") }; if w.book != (parts[2] == "audiobooks") { return problem(404, "Resource not found") }; s.page(mut j, w.parts, offset, limit, q.path, .Talk) },
+                ("episodes", "") | ("chapters", "") => { if s.db.talks.get(id) is .None { return problem(404, "Resource not found") }; s.talk(mut j, id, true) },
                 ("tracks", "") => { if s.db.tracks.get(id) is .None { return problem(404, "Resource not found") }; s.track(mut j, id, true) },
                 ("playlists", "") => { let .Some(p) = s.db.playlists.get(id) else { return problem(404, "Resource not found") }; s.playlist(mut j, p) },
                 ("playlists", "items") => {

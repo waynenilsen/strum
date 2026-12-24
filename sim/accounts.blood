@@ -12,6 +12,8 @@ pub struct Sim {
     pub count: u64 = 0
     /// Where this server is reached, for the addresses in its answers.
     pub base: str
+    /// Whose places in podcasts and books may be told to whoever is asking just now.
+    pub reader: str = ""
     /// How long access tokens last.
     pub life: u64 = 3600
     /// The program handed out as Soloist, and the archive it goes in.

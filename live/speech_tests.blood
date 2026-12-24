@@ -1,0 +1,190 @@
+/// Podcasts and books at work: kept places, the library of them, and Spotify's own places.
+namespace strum.live
+
+priv fn heard_ms(w: view std.sync.Shared<std.sync.Mutex<World>>) -> (bool, str, u64) {
+    let got = on<(bool, str, u64)>(w) { mut w =>
+        let p = w.sim.settle("demo")
+        let name = ""
+        if p.at < p.list.len() { if w.sim.db.talks.get(p.list[p.at]) is .Some(t) { name = t.name.clone() } }
+        (p.playing && !name.is_empty(), name, p.ms)
+    }
+    got.clone()
+}
+priv fn show_at(s: strum.State, title: str) -> u64 { for i in 0..s.talk.desk.shows.len() { if s.talk.desk.shows[i].title == title { return i } }; 999 }
+priv fn row_at(s: strum.State, title: str) -> u64 { if s.talk.page is .Some(p) { for i in 0..p.rows.len() { if p.rows[i].title == title { return i } } }; 999 }
+priv fn title(s: strum.State) -> str { if s.song is .Some(x) { x.title.clone() } else { "" } }
+
+test "an episode keeps its place through a song and a restart" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        {
+            let r = paired(w)?
+            defer r.close()
+            r.s.with_diary()
+            r.s.load()
+            r.run(w, 3000)
+            assert r.s.talk.desk.shows.len() == 3 && r.s.talk.desk.books.len() == 2
+            r.does(.Do(.Open(.Shows, show_at(r.s, "Kitchen Science"))))
+            r.run(w, 1500)
+            let i = row_at(r.s, "The Onion Problem")
+            assert i < 999
+            r.does(.Do(.Play(.Page, i)))
+            r.run(w, 2000)
+            let (on_air, name, _) = heard_ms(w)
+            assert on_air && name == "The Onion Problem" && title(r.s) == name
+            // Three quick taps ahead are one jump of a minute and a half.
+            for _ in 0..3 { r.does(.Do(.Skip(true))); r.run(w, 200) }
+            r.run(w, 3000)
+            let (_, _, ms) = heard_ms(w)
+            assert ms > 92_000 && ms < 100_000
+            // Its notes have chapters in them.
+            assert r.s.talk.stops.len() == 4
+            r.does(.Do(.Turn(true)))
+            r.run(w, 2000)
+            let (_, _, there) = heard_ms(w)
+            assert there >= 200_000 && there < 204_000
+            r.does(.Do(.Mark))
+            r.run(w, 200)
+            // A song in between.
+            r.does(.Play(.Found, 1))
+            r.run(w, 20_000)
+            assert title(r.s).contains("Hungarian")
+            assert r.s.talk.desk.going.len() == 1 && r.s.talk.desk.going[0].title == "The Onion Problem"
+            r.does(.Toggle)
+            r.run(w, 500)
+            r.s.last_words()
+            r.run(w, 200)
+            r.l.silence()
+            r.run(w, 200)
+        }
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        r.s.with_diary()
+        r.run(w, 200)
+        // Before a word from Spotify.
+        assert r.s.talk.desk.going.len() == 1 && r.s.talk.desk.going[0].at >= 200_000
+        assert r.s.talk.desk.shows.len() == 3
+        r.s.load()
+        r.run(w, 3000)
+        r.does(.Do(.Play(.Going, 0)))
+        r.run(w, 2000)
+        let (on_air, name, ms) = heard_ms(w)
+        assert on_air && name == "The Onion Problem"
+        assert ms > 180_000 && ms < 206_000
+        // The bookmark leaves as text.
+        std.sys.Fs.make_dir_all("./Downloads")?
+        r.does(.Do(.Export))
+        r.run(w, 300)
+        let found = false
+        for f in std.sys.Fs.list("./Downloads") ?? [] { if f.name.contains("Kitchen Science") { found = std.text.from_utf8_lossy(std.sys.Fs.read("./Downloads/${f.name}")?).contains("The Onion Problem") } }
+        assert found
+    }
+}
+test "a book goes on into its next chapter" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.s.with_diary()
+        r.s.load()
+        r.run(w, 3000)
+        let b = 0u64
+        for i in 0..r.s.talk.desk.books.len() { if r.s.talk.desk.books[i].title.starts_with("The Tide") { b = i } }
+        r.does(.Do(.Open(.Books, b)))
+        r.run(w, 1500)
+        assert row_at(r.s, "Prologue") == 0
+        r.does(.Do(.Play(.Page, 0)))
+        r.run(w, 1500)
+        assert r.s.talk.chapters.len() == 9 && r.s.chapter_word(0) == "Chapter 1 of 9"
+        r.does(.Seek(0.9f32))
+        r.run(w, 45_000)
+        let (on_air, name, _) = heard_ms(w)
+        assert "${on_air} ${name}" == "true The Harbor Wall"
+        assert title(r.s) == "The Harbor Wall" && r.s.chapter_word(0) == "Chapter 2 of 9"
+        r.does(.Do(.Chapter(3)))
+        r.run(w, 1500)
+        assert title(r.s) == "Spring Tide"
+    }
+}
+test "further along on another device, that place is offered" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.s.with_diary()
+        r.s.load()
+        r.run(w, 3000)
+        r.does(.Do(.Open(.Shows, show_at(r.s, "Kitchen Science"))))
+        r.run(w, 1500)
+        r.does(.Do(.Play(.Page, row_at(r.s, "Butter"))))
+        r.run(w, 60_000)
+        r.does(.Toggle)
+        r.run(w, 500)
+        on(w) { mut w => for t in w.sim.db.talks.all() { if t.name == "Butter" { w.sim.db.put("place", "demo/${t.id}", std.json.encode(strum.sim.Place { ms: 1_500_000, done: false })); break } } }
+        std.sys.Clock.Test.advance(std.time.millis(7_200_000))
+        r.does(.Toggle)
+        r.run(w, 3000)
+        assert r.s.toast == "Elsewhere you got to 25:00"
+        r.does(.Act)
+        r.run(w, 1500)
+        let (_, _, ms) = heard_ms(w)
+        assert ms >= 1_490_000 && ms < 1_510_000
+    }
+}
+test "an account signed in before podcasts came is told, and works all the same" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        on(w) { mut w => if w.sim.db.accesses.get("access-0") is .Some(g) { let x = g.clone(); x.scopes = x.scopes.replace("user-read-playback-position", ""); w.sim.db.put("access", "access-0", std.json.encode(x)) } }
+        r.s.with_diary()
+        r.s.load()
+        r.run(w, 3000)
+        assert r.s.talk.blind && r.s.talk.desk.shows.len() == 3
+        // And the Web API turning speech down goes past it, to Soloist itself.
+        fault(w, "web-talk", 3)
+        r.does(.Do(.Open(.Shows, show_at(r.s, "Kitchen Science"))))
+        r.run(w, 1500)
+        r.does(.Do(.Play(.Page, row_at(r.s, "Butter"))))
+        r.run(w, 3000)
+        let (on_air, name, _) = heard_ms(w)
+        assert "${on_air} ${name}" == "true Butter"
+    }
+}
+test "closed with an episode on, it opens on that episode" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        {
+            let r = paired(w)?
+            defer r.close()
+            r.s.with_diary()
+            r.s.load()
+            r.run(w, 3000)
+            r.does(.Do(.Open(.Shows, show_at(r.s, "Kitchen Science"))))
+            r.run(w, 1500)
+            r.does(.Do(.Play(.Page, row_at(r.s, "Butter"))))
+            r.run(w, 60_000)
+            // The battery goes; there's no time for last words.
+            r.l.silence()
+            r.run(w, 200)
+        }
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        r.s.with_diary()
+        r.run(w, 200)
+        assert "${title(r.s)} ${r.s.talk.now is .Some(_)}" == "Butter true"
+        assert r.s.position() > 55_000
+        r.s.load()
+        r.run(w, 3000)
+        assert title(r.s) == "Butter" && r.s.position() > 55_000
+        r.does(.Toggle)
+        r.run(w, 2000)
+        let (on_air, name, ms) = heard_ms(w)
+        assert on_air && name == "Butter" && ms > 50_000 && ms < 64_000
+    }
+}

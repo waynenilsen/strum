@@ -47,6 +47,8 @@ struct Desk {
     over: Option<i32> = .None
     events: Vec<strum.Heard> = []
     done: Vec<Done> = []
+    /// What the desktop is to be shown.
+    face: Face = Face {}
 }
 
 pub struct Live {
@@ -62,6 +64,10 @@ pub struct Live {
     priv desk: std.sync.Mutex<Desk>
     priv screen: Bell
     priv air: Bell
+    priv bus: Bell
+    /// Where the desktop's bus and the computer's are, or empty.
+    priv session_bus: str
+    priv system_bus: str
     priv jobs: std.sync.Channel<Job>
     /// Client IDs to sign in through, and pages to open in the browser.
     priv doors: std.sync.Channel<str>
@@ -77,16 +83,22 @@ pub fn Live.new(sim: str, path: str, den: str, move session: Session) -> Live ne
     let screen = Bell.new()?
     errdefer screen.close()
     let air = Bell.new()?
+    errdefer air.close()
+    let bus = Bell.new()?
+    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let session_bus = bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? if run.is_empty() { "" } else { "unix:path=${run}/bus" })
+    let system_bus = bus_path(std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? "unix:path=/run/dbus/system_bus_socket")
     Live {
         sim: sim.clone(), path: path.clone(), den: den.clone(), chip: chip(), landings, door: door_path(sim), desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
-        screen: move screen, air: move air, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0), starts: std.sync.Channel.new<u64>(0), notes: std.sync.Channel.new<strum.Note>(0)
+        screen: move screen, air: move air, bus: move bus, session_bus, system_bus, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0), starts: std.sync.Channel.new<u64>(0), notes: std.sync.Channel.new<strum.Note>(0)
     }
 }
 pub fn Live.close(move l: Live) needs { std.sys.Net } {
-    let Live { desk, screen, air, jobs, doors, starts, notes, .. } = move l
+    let Live { desk, screen, air, bus, jobs, doors, starts, notes, .. } = move l
     let _ = std.sync.Mutex.into_inner(move desk)
     screen.close()
     air.close()
+    bus.close()
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move doors)
     std.sync.Channel.release(move starts)
@@ -102,6 +114,7 @@ pub fn Live.quit(l: Live) needs { std.sys.Net } {
     std.sync.Channel.close(l.starts)
     std.sync.Channel.close(l.notes)
     l.air.ring()
+    l.bus.ring()
 }
 
 /// The address of `path` on one of Spotify's hosts, or on the simulator standing in for it.

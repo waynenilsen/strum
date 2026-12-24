@@ -13,7 +13,7 @@ namespace strum.sim
     pub explicit: bool, pub locked: bool
 }
 @derive(std.Json) pub struct Playlist { pub id: str, pub name: str, pub owner: str, pub about: str, pub tracks: Vec<str> }
-@derive(std.Json) pub struct Shelf { pub songs: Vec<str>, pub albums: Vec<str>, pub recent: Vec<str> }
+@derive(std.Json) pub struct Shelf { pub songs: Vec<str>, pub albums: Vec<str>, pub recent: Vec<str>, pub shows: Vec<str> = [], pub books: Vec<str> = [], pub talks: Vec<str> = [] }
 @derive(std.Json) pub struct Device { pub id: str, pub user: str, pub name: str, pub kind: str, pub volume: u64 }
 @derive(std.Json) pub struct Player {
     pub device: str = "", pub context: str = "", pub list: Vec<str> = [], pub at: u64 = 0, pub queue: Vec<str> = []
@@ -58,6 +58,9 @@ pub struct Db {
     pub shelves: Table<Shelf> = Table.new<Shelf>()
     pub devices: Table<Device> = Table.new<Device>()
     pub players: Table<Player> = Table.new<Player>()
+    pub shows: Table<Show> = Table.new<Show>()
+    pub talks: Table<Talk> = Table.new<Talk>()
+    pub places: Table<Place> = Table.new<Place>()
     pub faults: Table<Fault> = Table.new<Fault>()
     /// Lines not yet in the file.
     pub fresh: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -90,6 +93,9 @@ pub fn Db.apply(mut db: Db, line: str) fails { std.json.Bad } {
         "shelf" => db.shelves.set(k, row<Shelf>(v)?),
         "device" => db.devices.set(k, row<Device>(v)?),
         "player" => db.players.set(k, row<Player>(v)?),
+        "show" => db.shows.set(k, row<Show>(v)?),
+        "talk" => db.talks.set(k, row<Talk>(v)?),
+        "place" => db.places.set(k, row<Place>(v)?),
         "fault" => db.faults.set(k, row<Fault>(v)?),
         _ => {},
     }

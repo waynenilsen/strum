@@ -61,6 +61,10 @@ pub enum Heard {
     Show(Screen, bool)
     /// The diary answers.
     Told(Told)
+    /// A button somewhere else: on headphones, a lock screen or in a car.
+    Remote(Remote)
+    /// The headphones or the speaker went away.
+    Unplugged
 }
 
 /// How far Soloist has got: it needs a key, then to be fetched, then to be picked once in a Spotify app.
@@ -75,7 +79,7 @@ pub struct Cover { pub image: ui.ImageId, pub tint: ui.Color }
 
 @derive(Copy, Eq) pub enum Tab { Home, Search, Library }
 @derive(Copy, Eq) pub enum Repeat { Off, Context, Track }
-@derive(Copy, Eq) pub enum Sheet { None, Queue, Speakers, Shuffle, Sleep, About, Stats, More }
+@derive(Copy, Eq) pub enum Sheet { None, Queue, Speakers, Shuffle, Sleep, About, Stats, More, Part, Chapters, Marks, Write, Rules, Spots, Fit, Listening }
 /// Which list a row or card is in.
 @derive(Copy, Eq) pub enum List { Recent, Top, Found, Saved, Page, Queue, Near, Kin, Tops }
 @derive(Copy, Eq) pub enum Shelf { Mixes, Albums, FoundCards, Front, Smart, NearCards }
@@ -160,6 +164,8 @@ pub enum Msg {
     Saver
     Import
     Forget
+    /// About podcasts and books.
+    Do(Do)
 }
 
 /// What a reply is for, so that it lands in the right place.
@@ -182,6 +188,11 @@ pub enum Want {
     Search(u64)
     /// What a song is called.
     Track(str)
+    /// Podcasts and books followed, from this one on; the parts of one, from this one on or only to look for new ones; and one part.
+    Shows(u64)
+    Books(u64)
+    Parts(Series, u64, bool)
+    Part(str)
     /// A cover to have on disk before it's needed.
     Ahead(str)
     /// A cover, this many pixels across.
@@ -207,6 +218,9 @@ pub struct Page { pub card: Card, pub songs: Vec<Song> = [], pub loading: bool =
 pub struct State {
     pub demo: bool = false
     pub now_ns: u64 = 0
+    /// What to add to that, in milliseconds, for the time since 1970; and the distance from UTC in seconds.
+    pub wall_ms: i64 = 0
+    pub zone: i64 = 0
     pub gate: Gate = .Open
     pub client: str = ""
     /// The address for the browser, while waiting for it.
@@ -243,6 +257,8 @@ pub struct State {
     /// Where the song was at `at_ns`; it moves on from there while playing.
     pub base_ms: u64 = 0
     pub at_ns: u64 = 0
+    /// How fast it plays: another of Spotify’s apps can set this for speech.
+    pub rate: f64 = 1.0
     pub shuffle: bool = false
     pub repeat: Repeat = .Off
     pub liked: bool = false
@@ -295,6 +311,9 @@ pub struct State {
     /// What was to play when Spotify had no active speaker; it goes to the next one chosen.
     pub pending: Option<strum.wire.Call> = .None
     pub mine: Mine = Mine {}
+    pub talk: Talk = Talk {}
+    /// Text for the clipboard.
+    pub copies: Vec<str> = []
     pub phone_open: bool = true
     pub car_open: bool = false
     /// The car window’s own covers.
@@ -304,14 +323,23 @@ pub struct State {
 
 pub fn State.position(s: State) -> u64 {
     let len = if s.song is .Some(song) { song.ms } else { return 0 }
-    let ms = if s.playing && !s.waiting && s.now_ns > s.at_ns { s.base_ms + (s.now_ns - s.at_ns) / 1_000_000 } else { s.base_ms }
+    let ms = if s.playing && !s.waiting && s.now_ns > s.at_ns { s.base_ms + (if s.rate == 1.0 { (s.now_ns - s.at_ns) / 1_000_000 } else { ((s.now_ns - s.at_ns).to_f64() / 1e6 * s.rate).to_u64() }) } else { s.base_ms }
     if ms > len { len } else { ms }
 }
 
 pub fn clock(ms: u64) -> str {
     let sec = ms / 1000 % 60
     let pad = if sec < 10 { "0" } else { "" }
-    "${ms / 60000}:${pad}${sec}"
+    let min = ms / 60000
+    if min < 60 { return "${min}:${pad}${sec}" }
+    "${min / 60}:${if min % 60 < 10 { "0" } else { "" }}${min % 60}:${pad}${sec}"
+}
+/// The time of day and the date, as days since 1970, where the listener is.
+pub fn State.wall(s: State) -> i64 { s.wall_ms + (s.now_ns / 1_000_000).to_i64() }
+pub fn State.today(s: State) -> i64 { (s.wall() + s.zone * 1000) / 86_400_000 }
+pub fn State.time_word(s: State, in_ms: u64) -> str {
+    let m = ((s.wall() + s.zone * 1000) / 60_000 + (in_ms / 60_000).to_i64()) % 1440
+    "${m / 60}:${if m % 60 < 10 { "0" } else { "" }}${m % 60}"
 }
 
 pub fn State.songs(s: State, l: List) -> view Vec<Song> {

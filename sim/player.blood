@@ -14,13 +14,14 @@ pub fn tail_id(uri: str) -> str { let p = uri.split(":"); if p.len() == 3 { p[2]
 pub fn Sim.context_tracks(s: Sim, uri: str) -> Vec<str> {
     let id = tail_id(uri)
     if uri.contains(":album:") { if s.db.albums.get(id) is .Some(a) { return a.tracks } }
+    if uri.contains(":show:") { if s.db.shows.get(id) is .Some(w) { return w.parts } }
     if uri.contains(":playlist:") { if s.db.playlists.get(id) is .Some(p) { return p.tracks } }
     []
 }
 
 priv fn length(s: Sim, p: Player) -> u64 {
     if p.at >= p.list.len() { return 0 }
-    if s.db.tracks.get(p.list[p.at]) is .Some(t) { t.ms } else { 0 }
+    if s.db.tracks.get(p.list[p.at]) is .Some(t) { t.ms } else if s.db.talks.get(p.list[p.at]) is .Some(t) { t.ms } else { 0 }
 }
 /// Moves on past any tracks that finished since the last look.
 pub fn Sim.settle(mut s: Sim, user: str) -> Player {
@@ -34,6 +35,7 @@ pub fn Sim.settle(mut s: Sim, user: str) -> Player {
         if long == 0 || p.ms < long { break }
         p.ms -= long
         moved = true
+        s.finished(user, p.list[p.at])
         if p.repeat == "track" { continue }
         if !step(mut p) { p.playing = false; p.ms = 0; break }
     }
@@ -53,7 +55,7 @@ priv fn step(mut p: Player) -> bool {
     if p.repeat == "context" { p.at = 0; return true }
     false
 }
-pub fn Sim.keep(mut s: Sim, user: str, p: Player) { s.db.put("player", user, std.json.encode(p)) }
+pub fn Sim.keep(mut s: Sim, user: str, p: Player) { s.mark_place(user, p); s.db.put("player", user, std.json.encode(p)) }
 
 priv fn player_error(status: u64, about: str, reason: str) -> Res {
     let j = J.new()
@@ -86,12 +88,16 @@ pub fn Sim.command(mut s: Sim, user: str, q: Req) -> Res {
     }
     if p.device.is_empty() { return player_error(404, "No active device found", "NO_ACTIVE_DEVICE") }
     p.since = s.now
+    // Where it was, before anything else is put on.
+    s.mark_place(user, p)
     match (q.method, q.path) {
         ("PUT", "/v1/me/player/play") => {
             if q.body.len() > 0 {
                 let .Some(b) = decode_or<PlayBody>(q.text()) else { return problem(400, "Malformed json") }
                 if b.context_uri is .Some(c) { p.context = c; p.list = s.context_tracks(p.context) }
                 else if b.uris is .Some(us) {
+                    // Soloist's own way in comes without headers, and takes episodes.
+                    if q.path.ends_with("/play") && q.headers.len() > 0 { for u in us { if u.contains(":episode:") && s.db.trips("web-talk") { return problem(400, "Unsupported uri kind: episode") } } }
                     p.context = ""
                     p.list = []
                     for u in us { p.list.push(tail_id(u)) }
@@ -102,7 +108,8 @@ pub fn Sim.command(mut s: Sim, user: str, q: Req) -> Res {
                     if o.position is .Some(n) { p.at = std.num.min(n, p.list.len() - 1) }
                     if o.uri is .Some(u) { for i in 0..p.list.len() { if p.list[i] == tail_id(u) { p.at = i; break } } }
                 }
-                p.ms = b.position_ms ?? 0
+                // Speech goes on where it was left, unless it's told a place.
+                p.ms = b.position_ms ?? s.place_of(user, p.list[p.at])
             } else if p.list.len() == 0 { return player_error(403, "Restriction violated", "UNKNOWN") }
             p.playing = true
         },
@@ -126,7 +133,7 @@ pub fn Sim.command(mut s: Sim, user: str, q: Req) -> Res {
         },
         ("POST", "/v1/me/player/queue") => {
             let id = tail_id(q.arg("uri"))
-            if s.db.tracks.get(id) is .None { return problem(400, "Invalid track uri: ${q.arg("uri")}") }
+            if s.db.tracks.get(id) is .None && s.db.talks.get(id) is .None { return problem(400, "Invalid track uri: ${q.arg("uri")}") }
             p.queue.push(id)
         },
         _ => return problem(405, "Method not allowed"),

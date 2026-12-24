@@ -1,0 +1,632 @@
+/// Podcasts and books on the screen: what's half finished first, places and time left on every row,
+/// and a player that moves by seconds and chapters.
+namespace strum
+
+fn ink(pt: f32, face: u8, c: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(pt, face), color: .Some(c) } }
+
+/// "The Tide Keeper (Harbor Chronicles, Book 1)" without what stands in its brackets, where that names the series.
+fn plain_title(t: str) -> str {
+    let (name, _) = series_of(t)
+    if name.is_empty() { return t.clone() }
+    let head = t.split("(")[0].trim()
+    if head.len() > 2 { head.clone() } else { t.clone() }
+}
+
+/// Back or ahead, with its seconds inside the arrow.
+fn hop_key(mut v: ui.View<Msg>, s: State, key: str, ahead: bool, side: f32, glyph: f32, bg: Option<ui.Color>) {
+    let n = if ahead { s.talk.ahead } else { s.talk.back }
+    let st = v.style(ui.Style { corners: .Circle, bg, pressed_bg: .Some(ui.Color.from_rgb(0xffffff, 0.16)) })
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.col("ig", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", if ahead { .Ahead } else { .Behind }, glyph, rgb(INK)) }
+        let small = v.style(ui.Style { font: ui.Font.aligned(glyph * 0.3 / v.larger, ui.FACE_BOLD, .Center), color: .Some(rgb(INK)) })
+        v.col("n", ui.Box { w: .Fixed(side), h: .Fixed(side), justify: .Center, pad: ui.Insets { left: 0.0, top: glyph * 0.08, right: 0.0, bottom: 0.0 } }) { mut v => v.text_box("t", "${n}", .Fill, .Fixed(glyph * 0.42), small) }
+    }
+    v.on_click(.Do(.Skip(ahead)))
+    v.describe(0, if ahead { "Ahead ${n} seconds" } else { "Back ${n} seconds" })
+}
+
+/// How much of it is heard, as a line `w` long.
+priv fn progress(mut v: ui.View<Msg>, p: Part, w: f32) {
+    if p.at == 0 || p.done || p.ms == 0 { return }
+    v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)), corners: .Capsule, clip_children: true }) }) { mut v =>
+        v.rect("on", ui.Box { w: .Fixed(w * ui.clamp01(p.at.to_f32() / p.ms.to_f32())), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(ACCENT)) }) })
+    }
+}
+/// "The Pod · Yesterday · 23 min left"
+fn State.part_line(s: State, p: Part, of: bool) -> str {
+    let out = ""
+    for x in [if of { if p.book { plain_title(p.series) } else { p.series.clone() } } else { kind_word(p.title) }, if p.book { "" } else { when_word(p.day, s.today()) }, part_word(p, if p.uri == s.lead() { s.rate } else { 1.0 })] { if !x.is_empty() { out = if out.is_empty() { x.clone() } else { "${out} · ${x}" } } }
+    out
+}
+
+/// One episode or chapter. Dragged right it goes to the end of the queue; in the inbox or the queue, dragged left it leaves.
+priv fn part_row(mut v: ui.View<Msg>, s: State, w: Where, i: u64, p: Part, of: bool) {
+    let dx: f32 = 0.0
+    if s.talk.row_drag is .Some((dw, di, x)) { if dw == w && di == i { dx = if x > 132.0 { 132.0 } else if x < -132.0 { -132.0 } else { x } } }
+    if dx < 0.0 && !(w is .Inbox) { dx = 0.0 }
+    let on = p.uri == s.lead()
+    let armed = dx >= QUEUE_PT || dx <= 0.0 - QUEUE_PT
+    let live = part_now(s, p)
+    v.row_at("part", i, ui.Box { h: .Fixed(78.0 * v.larger), align: .Center, style: v.style(ui.Style { bg: if dx != 0.0 { .Some(if armed { rgb(ACCENT) } else { rgb(LINE) }) } else { .None }, clip_children: true }) }) { mut v =>
+        if dx > 0.0 { v.row("add", ui.Box { w: .Fixed(dx), h: .Fill, align: .Center, justify: .Center }) { mut v => if dx > 30.0 { icon(mut v, "q", .Queue, 22.0, if armed { rgb(BG) } else { rgb(INK) }) } } }
+        let face = v.style(ui.Style { bg: .Some(rgb(if w is .Fit { RAISED } else { BG })), pressed_bg: .Some(rgb(if w is .Fit { LINE } else { RAISED })), pad: ui.Insets { left: 20.0, top: 6.0, right: 4.0, bottom: 6.0 } })
+        v.row("face", ui.Box { h: .Fill, gap: 14.0, align: .Center, style: face }) { mut v =>
+            if of { cover(mut v, "art", s, p.art, 52.0, 8.0) }
+            v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                v.row("tr", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    if p.fresh { v.rect("new", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Circle }) }) }
+                    say(mut v, "t", p.title, 16.0, ui.FACE_MEDIUM, if on { rgb(ACCENT) } else if p.done || p.locked { rgb(DIM) } else { rgb(INK) })
+                }
+                v.row("sr", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    if p.done { icon(mut v, "ok", .Check, 15.0, rgb(DIM)) }
+                    say(mut v, "s", s.part_line(live, of), 13.5, ui.FACE_REGULAR, rgb(DIM))
+                }
+                progress(mut v, live, 96.0)
+            }
+        }
+        if w is .Going || w is .Fit || w is .Near || w is .Found { v.on_click(.Do(.Play(w, i))) } else { tap_or_swipe(mut v, .Do(.Play(w, i)), { x => .Do(.RowDrag(w, i, x)) }, { x => .Do(.RowDrop(w, i, x)) }) }
+        v.describe(0, "${p.title}. ${s.part_line(live, of)}${if p.fresh { ". New" } else { "" }}")
+        if !(w is .Fit) { v.row("moretap", ui.Box { w: .Fixed(52.0), h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(rgb(BG)) }) }) { mut v => round(mut v, "more", "More about ${p.title}", .Dots, 48.0, 20.0, rgb(DIM), .None, .Do(.About(w, i))) } }
+        if dx < 0.0 { v.row("off", ui.Box { w: .Fixed(0.0 - dx), h: .Fill, align: .Center, justify: .Center }) { mut v => if dx < -30.0 { icon(mut v, "q", .Check, 22.0, if armed { rgb(BG) } else { rgb(INK) }) } } }
+    }
+}
+/// The one that's on is further along than the lists know.
+priv fn part_now(s: State, p: Part) -> Part { if p.uri != s.lead() || s.talk.ended { return p.clone() }; let q = p.clone(); q.at = s.position(); q.done = false; q }
+
+/// Something to open: an icon, words and a number.
+priv fn door(mut v: ui.View<Msg>, key: str, which: Icon, name: str, more: str, move msg: Msg) {
+    v.row(key, ui.Box { h: .Fixed(60.0 * v.larger), gap: 14.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { pressed_bg: .Some(rgb(RAISED)) }) }) { mut v =>
+        v.row("ground", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 12.0, corners: .Squircle }) }) { mut v => icon(mut v, "i", which, 23.0, rgb(ACCENT)) }
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            say(mut v, "t", name, 16.0, ui.FACE_MEDIUM, rgb(INK))
+            if !more.is_empty() { say(mut v, "s", more, 13.5, ui.FACE_REGULAR, rgb(DIM)) }
+        }
+    }
+    v.on_click(move msg)
+    v.describe(0, name)
+}
+priv fn inbox_door(mut v: ui.View<Msg>, s: State) {
+    let n = s.talk.desk.inbox.len()
+    if n > 0 { door(mut v, "inbox", .Inbox, "${n} new ${if n == 1 { "episode" } else { "episodes" }}", s.talk.desk.inbox[0].series, .Do(.Inbox)) }
+}
+fn State.book_of(s: State, p: Part) -> Option<Series> { for b in s.talk.desk.books { if b.uri == p.of { return .Some(b.clone()) } }; .None }
+
+/// The top of the first screen: last night's place, the way back to the music, and what's half finished.
+fn talk_home(mut v: ui.View<Msg>, s: State, w: f32) {
+    if s.talk.desk.woke is .Some(p) {
+        v.col("wokewrap", ui.Box { pad: ui.Insets.xy(20.0, 10.0) }) { mut v =>
+            v.col("woke", ui.Box { gap: 12.0, pad: ui.Insets.xy(18.0, 16.0), style: v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 18.0, corners: .Squircle }) }) { mut v =>
+                say(mut v, "t", "Fell asleep?", 17.0, ui.FACE_SEMIBOLD, rgb(INK))
+                prose(mut v, "s", "You set the sleep timer at ${clock(p.at)} in “${cut_to(p.title, 40)}”.", 14.5, rgb(DIM))
+                v.row("b", ui.Box { gap: 10.0 }) { mut v => pill(mut v, "go", "Play from there", false, .Do(.Woke(true))); pill(mut v, "no", "No", false, .Do(.Woke(false))) }
+            }
+        }
+    }
+    if is_talk(s.lead()) { if s.talk.music is .Some(m) { if m.song is .Some(x) { door(mut v, "music", .Note, "Back to the music", "${x.title} · ${x.artist}", .Do(.Music)) } } }
+    let going = s.talk.desk.going
+    if going.len() > 0 {
+        let first = going[0].clone()
+        let on = first.uri == s.lead() && s.playing
+        if !on {
+            v.row("gowrap", ui.Box { pad: ui.Insets.xy(20.0, 8.0) }) { mut v =>
+                v.row("go", ui.Box { h: .Fixed(92.0 * v.larger), gap: 14.0, align: .Center, style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), pressed_opacity: .Some(0.75), radius: 18.0, corners: .Squircle, clip_children: true }) }) { mut v =>
+                    cover(mut v, "art", s, first.art, 92.0 * v.larger, 0.0)
+                    v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                        say(mut v, "t", if first.book { plain_title(first.series) } else { first.title }, 17.0, ui.FACE_SEMIBOLD, rgb(BG))
+                        say(mut v, "s", if first.book { "${first.title} · ${part_word(first, 1.0)}" } else { first.series }, 14.0, ui.FACE_MEDIUM, ui.Color.from_rgb(BG, 0.8))
+                        let left = part_word(first, 1.0)
+                        if s.book_of(first) is .Some(b) { if b.left > 0 { left = "${length(b.left)} left in the book" } }
+                        say(mut v, "l", left, 13.5, ui.FACE_MEDIUM, ui.Color.from_rgb(BG, 0.8))
+                    }
+                    icon(mut v, "i", .Play, 32.0, rgb(BG))
+                    v.spacer("sp", .Fixed(8.0), .Fill)
+                }
+                v.on_click(.Do(.Play(.Going, 0)))
+                v.describe(0, "Go on with ${if first.book { first.series } else { first.title }}")
+            }
+        }
+        if going.len() > 1 || on {
+            heading(mut v, "hg", "Go on listening")
+            v.col("going", ui.Box {}) { mut v => for i in if on { 0u64 } else { 1u64 }..std.num.min(going.len(), 5) { going_row(mut v, s, i, going[i]) } }
+        }
+    }
+    inbox_door(mut v, s)
+    if going.len() + s.talk.desk.inbox.len() > 1 { door(mut v, "fit", .Clock, "I have half an hour", "Something that fits the time you have", .Sheet(.Fit)) }
+    if going.len() + s.talk.desk.inbox.len() > 0 { v.spacer("sp", .Fill, .Fixed(12.0)) }
+}
+/// Half finished, with a way to put it aside.
+priv fn going_row(mut v: ui.View<Msg>, s: State, i: u64, p: Part) {
+    v.row_at("g", i, ui.Box { align: .Center }) { mut v =>
+        v.col("r", ui.Box {}) { mut v => part_row(mut v, s, .Going, i, p, true) }
+        round(mut v, "x", "Put ${p.title} aside", .Close, 48.0, 16.0, rgb(DIM), .None, .Do(.Dismiss(i)))
+    }
+}
+
+// --- The library ---
+
+priv fn blind(mut v: ui.View<Msg>, s: State) {
+    if !s.talk.blind || s.demo { return }
+    v.col("blind", ui.Box { gap: 12.0, pad: ui.Insets.xy(20.0, 14.0) }) { mut v =>
+        prose(mut v, "t", "Spotify keeps your places from other devices to itself until you sign in once more.", 14.5, rgb(DIM))
+        pill(mut v, "go", "Sign in again", false, .Do(.Renew))
+    }
+}
+fn podcasts(mut v: ui.View<Msg>, s: State) {
+    blind(mut v, s)
+    v.spacer("sp", .Fill, .Fixed(8.0))
+    inbox_door(mut v, s)
+    let all = s.talk.desk.shows
+    if all.len() > 1 {
+        v.row("rank", ui.Box { gap: 8.0, pad: ui.Insets { left: 20.0, top: 8.0, right: 20.0, bottom: 6.0 } }) { mut v =>
+            chip(mut v, "new", "Newest", s.talk.rank is .Newest, .Do(.Rank(.Newest)))
+            chip(mut v, "used", "Most used", s.talk.rank is .Used, .Do(.Rank(.Used)))
+            chip(mut v, "name", "A–Z", s.talk.rank is .Name, .Do(.Rank(.Name)))
+        }
+    }
+    if all.is_empty() { note(mut v, "none", "No podcasts yet", "Search for one and follow it. It shows up here, and its new episodes in your inbox.") }
+    v.col("shows", ui.Box {}) { mut v => for i in 0..all.len() { series_row(mut v, s, .Shows, i, all[i], show_line(s, all[i])) } }
+}
+priv fn show_line(s: State, x: Series) -> str {
+    let w = when_word(x.newest, s.today())
+    if x.fresh > 0 { "${x.fresh} new · ${w}" } else if !w.is_empty() { "Newest: ${w}" } else { x.by.clone() }
+}
+priv fn series_row(mut v: ui.View<Msg>, s: State, w: Which, i: u64, x: Series, more: str) {
+    let art: f32 = if x.book { 72.0 } else { 56.0 }
+    v.row_at("s", i, ui.Box { h: .Fixed((art + 18.0) * v.larger), gap: 14.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { pressed_bg: .Some(rgb(RAISED)) }) }) { mut v =>
+        cover(mut v, "art", s, x.art, art, 10.0)
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            say(mut v, "t", if x.book { plain_title(x.title) } else { x.title }, 16.0, ui.FACE_MEDIUM, if x.locked { rgb(DIM) } else { rgb(INK) })
+            if x.book { say(mut v, "b", if x.narrator.is_empty() || x.narrator == x.by { x.by } else { "${x.by} · read by ${x.narrator}" }, 13.5, ui.FACE_REGULAR, rgb(DIM)) }
+            say(mut v, "s", more, 13.5, ui.FACE_REGULAR, rgb(DIM))
+        }
+        if x.fresh > 0 { v.row("n", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule }) }) { mut v => v.text("t", "${x.fresh}", v.style(ink(13.0, ui.FACE_BOLD, rgb(BG)))) } }
+    }
+    v.on_click(.Do(.Open(w, i)))
+    v.describe(0, "${x.title}. ${more}")
+}
+priv fn book_line(s: State, x: Series) -> str {
+    let (name, no) = series_of(x.title)
+    let from = if name.is_empty() { "" } else if no > 0 { "${name} ${no} · " } else { "${name} · " }
+    if x.locked { return "Not in your plan" }
+    match x.reading() {
+        .Now => "${from}${if x.left > 0 { "${length(x.left)} left" } else { "Reading" }}"
+        .Next => "${from}${if x.ms > 0 { length(x.ms) } else if x.total > 0 { "${x.total} chapters" } else { "Not started" }}"
+        .Done => "${from}Finished"
+    }
+}
+/// The shelf's places in one group. Books of a series stand together, in order.
+fn State.on_shelf(s: State, r: Reading) -> Vec<u64> {
+    let keyed: Vec<(str, u64, u64)> = []
+    for i in 0..s.talk.desk.books.len() {
+        let b = s.talk.desk.books[i].clone()
+        if b.reading() != r { continue }
+        let (name, no) = series_of(b.title)
+        keyed.push((name, no, i))
+    }
+    // A series stands where its first one does.
+    let out: Vec<u64> = []
+    for (name, _, i) in keyed {
+        if out.contains(i) { continue }
+        if name.is_empty() { out.push(i); continue }
+        let same: Vec<(u64, u64)> = []
+        for (other, no, k) in keyed { if other == name { same.push((no, k)) } }
+        same.sort_by { a, b => let (x, _) = a; let (y, _) = b; if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+        for (_, k) in same { out.push(k) }
+    }
+    out
+}
+fn books(mut v: ui.View<Msg>, s: State) {
+    blind(mut v, s)
+    if s.talk.desk.books.is_empty() { note(mut v, "none", "No books yet", "Search for one and put it on your shelf. Spotify has audiobooks in the US, the UK, Canada, Ireland, Australia and New Zealand.") }
+    for (r, name) in [(Reading.Now, "Reading now"), (.Next, "Up next"), (.Done, "Finished")] {
+        let l = s.on_shelf(r)
+        if l.is_empty() { continue }
+        heading(mut v, "h ${name}", name)
+        v.col("l ${name}", ui.Box {}) { mut v => for i in l { series_row(mut v, s, .Books, i, s.talk.desk.books[i], book_line(s, s.talk.desk.books[i])) } }
+    }
+}
+fn talk_near(mut v: ui.View<Msg>, s: State) {
+    v.col("nearseries", ui.Box {}) { mut v => for i in 0..s.talk.near_series.len() { let x = s.talk.near_series[i].clone(); series_row(mut v, s, .Near, i, x, if x.book { book_line(s, x) } else { show_line(s, x) }) } }
+    v.col("nearparts", ui.Box {}) { mut v => for i in 0..s.talk.near.len() { part_row(mut v, s, .Near, i, s.talk.near[i], true) } }
+}
+fn talk_found_view(mut v: ui.View<Msg>, s: State) {
+    if s.talk.found_shows.len() > 0 { heading(mut v, "hp", "Podcasts"); v.col("fshows", ui.Box {}) { mut v => for i in 0..s.talk.found_shows.len() { let x = s.talk.found_shows[i].clone(); series_row(mut v, s, .FoundShows, i, x, if x.followed { "Following · ${x.by}" } else { x.by }) } } }
+    if s.talk.found.len() > 0 { heading(mut v, "he", "Episodes"); v.col("fparts", ui.Box {}) { mut v => for i in 0..s.talk.found.len() { part_row(mut v, s, .Found, i, s.talk.found[i], true) } } }
+    if s.talk.found_books.len() > 0 { heading(mut v, "hb", "Books"); v.col("fbooks", ui.Box {}) { mut v => for i in 0..s.talk.found_books.len() { let x = s.talk.found_books[i].clone(); series_row(mut v, s, .FoundBooks, i, x, if x.total > 0 { "${x.total} chapters" } else { "" }) } } }
+}
+
+fn inbox(mut v: ui.View<Msg>, s: State) {
+    title(mut v, "New episodes")
+    let all = s.talk.desk.inbox
+    if all.is_empty() { note(mut v, "none", "Nothing new", "New episodes of the podcasts you follow come in here."); return }
+    v.row("acts", ui.Box { gap: 10.0, pad: ui.Insets.xy(20.0, 10.0) }) { mut v => pill(mut v, "q", "Queue them", false, .Do(.Fill)); pill(mut v, "clear", "Clear all", false, .Do(.ClearInbox)) }
+    v.row("howwrap", ui.Box { pad: ui.Insets.xy(20.0, 4.0) }) { mut v => prose(mut v, "how", "Swipe right to queue one, left to clear it.", 13.5, rgb(DIM)) }
+    v.col("rows", ui.Box {}) { mut v => for i in 0..std.num.min(all.len(), 100) { part_row(mut v, s, .Inbox, i, all[i], true) } }
+    v.spacer("end", .Fill, .Fixed(20.0))
+}
+
+/// Which row to begin with: the one last left half way, or else the next one in its order.
+fn SeriesPage.first(p: SeriesPage) -> Option<u64> {
+    let (best, heard) = (p.rows.len(), 0i64)
+    for i in 0..p.rows.len() { let x = p.rows[i].clone(); if x.at > 0 && !x.done && !x.locked && x.heard > heard { best = i; heard = x.heard } }
+    if best < p.rows.len() { return .Some(best) }
+    for i in 0..p.rows.len() { if !p.rows[i].done && !p.rows[i].locked { return .Some(i) } }
+    .None
+}
+/// "Done around 3 January 2027 at this rate."
+fn finish_word(left: u64, pace: u64, now: i64) -> str {
+    if pace < 60_000 || left == 0 { return "" }
+    let days = (left + pace - 1) / pace
+    if days <= 1 { "Done today or tomorrow at this rate" } else { "Done around ${day_word(now + days.to_i64() * 86_400_000)} at this rate" }
+}
+fn series_page(mut v: ui.View<Msg>, s: State, p: SeriesPage, w: f32) {
+    let x = p.series.clone()
+    v.row("head", ui.Box { gap: 18.0, align: .Center, pad: ui.Insets.xy(20.0, 4.0) }) { mut v =>
+        cover(mut v, "art", s, x.art, 116.0, 14.0)
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            v.text_box("t", cut_to(if x.book { plain_title(x.title) } else { x.title }, 60), .Fill, .Hug, v.style(ink(21.0, ui.FACE_BOLD, rgb(INK))))
+            say(mut v, "b", x.by, 14.5, ui.FACE_REGULAR, rgb(DIM))
+            if !x.narrator.is_empty() { say(mut v, "n", "Read by ${x.narrator}", 13.5, ui.FACE_REGULAR, rgb(DIM)) }
+            let (name, no) = series_of(x.title)
+            if x.book && !name.is_empty() { say(mut v, "ser", if no > 0 { "Book ${no} of ${name}" } else { name }, 13.5, ui.FACE_REGULAR, rgb(DIM)) }
+        }
+    }
+    if x.book && p.parts.len() > 0 {
+        let (all, left) = (0u64, 0u64)
+        for c in p.parts { let y = part_now(s, c); all += y.ms; if !y.done { left += y.ms - std.num.min(y.at, y.ms) } }
+        v.col("sum", ui.Box { gap: 7.0, pad: ui.Insets { left: 20.0, top: 14.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+            say(mut v, "l", if left == 0 { "Finished · ${length(all)}" } else if left < all { "${length(left)} left of ${length(all)}" } else { "${length(all)} · ${p.parts.len()} chapters" }, 15.0, ui.FACE_MEDIUM, rgb(INK))
+            if left < all { progress(mut v, Part { at: all - left, ms: all + 1 }, w - 40.0) }
+            let done = finish_word(left, p.pace, s.wall())
+            if !done.is_empty() && left < all { say(mut v, "f", done, 13.5, ui.FACE_REGULAR, rgb(DIM)) }
+        }
+    }
+    v.row("acts", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(20.0, 14.0) }) { mut v =>
+        if p.first() is .Some(i) {
+            let q = p.rows[i].clone()
+            let on = q.uri == s.lead() && s.playing
+            pill(mut v, "play", if on { "Playing" } else if q.at > 0 { "Go on" } else if x.book { "Start" } else { "Play" }, true, .Do(.Play(.Page, i)))
+        }
+        v.space()
+        round(mut v, "follow", if x.followed { if x.book { "Take off your shelf" } else { "Stop following" } } else if x.book { "Put on your shelf" } else { "Follow" }, if x.followed { .Check } else { .Plus }, 52.0, 25.0, if x.followed { rgb(ACCENT) } else { rgb(INK) }, .Some(rgb(RAISED)), .Do(.Follow))
+        round(mut v, "marks", "Bookmarks", .Mark, 52.0, 24.0, rgb(INK), .Some(rgb(RAISED)), .Sheet(.Marks))
+        round(mut v, "rules", "Settings for this ${if x.book { "book" } else { "podcast" }}", .Dots, 52.0, 23.0, rgb(INK), .Some(rgb(RAISED)), .Sheet(.Rules))
+    }
+    let about = ""
+    for l in note_lines(x.about) { if about.len() < 400 { about = if about.is_empty() { l.text } else { "${about} ${l.text}" } } }
+    if !about.is_empty() { v.row("about", ui.Box { pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 12.0 } }) { mut v => prose(mut v, "t", cut_to(about, 260), 14.5, rgb(DIM)) } }
+    if x.locked { note(mut v, "locked", "Not in your plan", "Spotify doesn’t let this account play this book."); return }
+    if p.parts.len() > 1 {
+        v.row("filter", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+            chip(mut v, "un", "Unplayed", p.filter is .Unplayed, .Do(.Filter(.Unplayed)))
+            chip(mut v, "go", "In progress", p.filter is .Going, .Do(.Filter(.Going)))
+            chip(mut v, "fin", "Finished", p.filter is .Done, .Do(.Filter(.Done)))
+        }
+        if !x.book {
+            v.row("order", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(20.0, 4.0) }) { mut v =>
+                if p.parts.len() > 12 {
+                    let ground = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 14.0, corners: .Squircle, pad: ui.Insets.xy(12.0, 0.0) })
+                    v.row("find", ui.Box { h: .Fixed(50.0), gap: 8.0, align: .Center, style: ground }) { mut v =>
+                        icon(mut v, "i", .Search, 19.0, rgb(DIM))
+                        let st = v.style(typing(15.0, p.find.is_empty()))
+                        v.field("q", "Find an episode", p.find, ui.FieldSpec { h: .Fixed(50.0), style: st }) { move q => .Do(.Find(move q)) }
+                    }
+                } else { v.space() }
+                pill(mut v, "flip", if oldest_first(x, p.parts) { "Oldest first" } else { "Newest first" }, false, .Do(.Flip))
+            }
+        }
+    }
+    if p.loading { note(mut v, "wait", "Loading…", "") } else if !p.note.is_empty() && p.parts.is_empty() { note(mut v, "note", "Nothing to show", p.note) } else if p.rows.is_empty() { note(mut v, "nofit", "None like that", "") }
+    // Seasons get a heading each, where the names tell them.
+    let last = 0u64
+    v.col("rows", ui.Box {}) { mut v =>
+        for i in 0..std.num.min(p.rows.len(), p.shown) {
+            let n = if x.book { 0 } else { season_of(p.rows[i].title) }
+            if n > 0 && n != last { heading(mut v, "season ${n} ${i}", "Season ${n}"); last = n }
+            part_row(mut v, s, .Page, i, p.rows[i], false)
+        }
+    }
+    if p.rows.len() > p.shown { v.row("morewrap", ui.Box { pad: ui.Insets.xy(20.0, 16.0) }) { mut v => pill(mut v, "more", "Show more", false, .More) } }
+    v.spacer("end", .Fill, .Fixed(20.0))
+}
+
+// --- The player ---
+
+fn sleep_tall(s: State) -> f32 { if s.mine.sleep is .Off { 0.0 } else { 70.0 } }
+/// Which chapter is on and what it's called, or nothing.
+pub fn State.chapter_word(s: State, ms: u64) -> str {
+    let .Some(p) = s.talk.now else { return "" }
+    if p.book && s.talk.chapters.len() > 1 { return "Chapter ${chapter_no(s) + 1} of ${s.talk.chapters.len()}" }
+    if s.talk.stops.is_empty() { return "" }
+    s.talk.stops[stop_at(s.talk.stops, ms)].title.clone()
+}
+/// What's left of the whole book, from `ms` into this chapter.
+fn State.book_left(s: State, ms: u64) -> u64 {
+    let sum = 0u64
+    let i = chapter_no(s)
+    for k in i..s.talk.chapters.len() { sum += s.talk.chapters[k].ms }
+    if sum > ms { sum - ms } else { 0 }
+}
+fn talk_controls(mut v: ui.View<Msg>, s: State, song: Song, w: f32, roomy: bool) {
+    let book = if s.talk.now is .Some(p) { p.book } else { false }
+    let held = s.scrub is .Some(_)
+    let at = if s.scrub is .Some(f) { f } else if song.ms > 0 { s.position().to_f32() / song.ms.to_f32() } else { 0.0 }
+    let ms = (song.ms.to_f64() * at.to_f64()).to_u64()
+    v.row("words", ui.Box { h: .Fixed(64.0 * v.larger), align: .Center }) { mut v =>
+        v.col("w", ui.Box { gap: 4.0 }) { mut v =>
+            say(mut v, "t", song.title, if roomy { 22.0 } else { 19.0 }, ui.FACE_BOLD, rgb(INK))
+            say(mut v, "a", if book { plain_title(song.artist) } else { song.artist.clone() }, 15.5, ui.FACE_REGULAR, ui.Color.from_rgb(INK, 0.75))
+        }
+        round(mut v, "mark", "Bookmark this place", .Mark, 56.0, 28.0, rgb(INK), .None, .Do(.Mark))
+    }
+    let thick: f32 = if held { 10.0 } else { 6.0 }
+    v.col("seek", ui.Box { w: .Fixed(w), h: .Fixed(48.0), justify: .Center }) { mut v =>
+        v.row("rail", ui.Box { h: .Fixed(thick), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.22)), corners: .Capsule, clip_children: true }) }) { mut v =>
+            v.rect("on", ui.Box { w: .Fixed(w * at), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(INK)), corners: .Capsule }) })
+        }
+    }
+    v.on_drag { ev => .Some(Msg.Do(.Drag { x: ev.ratio_x(), y: ev.dy, over: ev.kind is .End || ev.kind is .Cancel })) }
+    v.describe(0, "Position in the ${if book { "chapter" } else { "episode" }}. Move your finger up or down to go more finely.")
+    v.row("times", ui.Box {}) { mut v =>
+        let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ui.Color.from_rgb(INK, 0.75)) })
+        v.text("at", clock(ms), small)
+        v.space()
+        let taps = s.tap_word()
+        if !taps.is_empty() { v.text("taps", taps, v.style(ink(15.0, ui.FACE_BOLD, rgb(ACCENT)))); v.space() }
+        else if held { v.text("fine", "Slide up for finer steps", small); v.space() }
+        let left = if song.ms > ms { song.ms - ms } else { 0 }
+        v.text("left", if s.talk.ended { "Finished" } else if s.rate != 1.0 { "${left_word(left, s.rate)} at ${speed_word(s.rate)}" } else { left_word(left, 1.0) }, small)
+    }
+    // The chapter, or how far the book goes yet: tapped, it opens the list of them.
+    let chapter = s.chapter_word(ms)
+    let listed = !chapter.is_empty()
+    v.row("chapter", ui.Box { h: .Fixed(48.0), gap: 10.0, align: .Center, style: v.style(ui.Style { pressed_opacity: .Some(0.6) }) }) { mut v =>
+        if listed {
+            icon(mut v, "i", .Queue, 18.0, ui.Color.from_rgb(INK, 0.75))
+            say(mut v, "t", if book { "${chapter} · ${length((s.book_left(ms).to_f64() / s.rate).to_u64())} left in the book" } else { chapter }, 14.5, ui.FACE_MEDIUM, rgb(INK))
+        }
+    }
+    if listed { v.on_click(.Sheet(.Chapters)); v.describe(0, "Chapters. Now: ${chapter}") }
+    let k = if w < 296.0 { w / 296.0 } else { 1.0 }
+    v.row("keys", ui.Box { h: .Fixed(if roomy { 92.0 } else { 76.0 }), align: .Center, justify: .SpaceBetween }) { mut v =>
+        round(mut v, "early", if listed { "Previous chapter" } else { "To the beginning" }, .Early, 48.0, 25.0, rgb(INK), .None, .Do(.Turn(false)))
+        hop_key(mut v, s, "back", false, 64.0 * k, 44.0 * k, .None)
+        round(mut v, "play", if s.playing { "Pause" } else { "Play" }, if s.playing { .Pause } else { .Play }, if roomy { 78.0 * k } else { 66.0 * k }, 36.0, rgb(BG), .Some(rgb(INK)), .Toggle)
+        hop_key(mut v, s, "ahead", true, 64.0 * k, 44.0 * k, .None)
+        round(mut v, "late", if listed { "Next chapter" } else { "Next episode" }, .Later, 48.0, 25.0, rgb(INK), .None, .Do(.Turn(true)))
+    }
+    v.row("devrow", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+        round(mut v, "sleep", "Sleep timer", .Moon, 48.0, 23.0, if s.mine.sleep is .Off { rgb(INK) } else { rgb(ACCENT) }, .None, .Sheet(.Sleep))
+        let dev = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(INK, 0.1)), pressed_bg: .Some(ui.Color.from_rgb(INK, 0.22)) })
+        v.row("dev", ui.Box { w: .Hug, h: .Fixed(48.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: dev }) { mut v =>
+            icon(mut v, "i", .Speaker, 20.0, rgb(INK))
+            v.text("t", if s.here { HERE } else if s.speaker.is_empty() { "Choose a speaker" } else { s.speaker }, v.style(ink(14.0, ui.FACE_MEDIUM, rgb(INK))))
+        }
+        v.on_click(.Sheet(.Speakers))
+        v.describe(0, "Speakers and volume")
+        round(mut v, "more", "About this ${if book { "chapter" } else { "episode" }}, and its notes", .Dots, 48.0, 22.0, rgb(INK), .None, .Do(.AboutNow))
+    }
+    // Large enough to hit half asleep.
+    if !(s.mine.sleep is .Off) {
+        v.row("nightwrap", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("night", ui.Box { h: .Fixed(62.0), gap: 12.0, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.12)), pressed_bg: .Some(ui.Color.from_rgb(INK, 0.26)), radius: 18.0, corners: .Squircle }) }) { mut v =>
+                icon(mut v, "i", .Moon, 22.0, rgb(ACCENT))
+                v.text("t", if s.mine.sleep is .Song { "${s.sleep_word()} · tap to set 15 min" } else { "${s.sleep_word()} left · tap for 15 more" }, v.style(ink(15.5, ui.FACE_MEDIUM, rgb(INK))))
+            }
+            v.on_click(.Do(.MoreSleep))
+            v.describe(0, "15 more minutes")
+        }
+    }
+}
+fn speed_word(r: f64) -> str { let n = (r * 100.0 + 0.5).to_u64(); if n % 100 == 0 { "${n / 100}×" } else if n % 10 == 0 { "${n / 100}.${n / 10 % 10}×" } else { "${n / 100}.${if n % 100 < 10 { "0" } else { "" }}${n % 100}×" } }
+
+// --- Sheets ---
+
+fn sheet_name(s: State) -> str {
+    match s.sheet {
+        .Part => if s.talk.about is .Some(p) { if p.book { "This chapter" } else { "This episode" } } else { "" }
+        .Chapters => "Chapters"
+        .Marks => "Bookmarks"
+        .Write => "A note for this place"
+        .Rules => if s.talk.page is .Some(p) { cut_to(p.series.title, 30) } else { "" }
+        .Spots => "Where you were"
+        .Fit => "I have…"
+        _ => "Podcasts, books and text"
+    }
+}
+fn talk_tall(s: State) -> f32 {
+    match s.sheet {
+        .Write => 230.0
+        .Rules => 68.0 + 72.0 * 3.0 + 58.0 * 2.0 + 12.0
+        .Spots => 80.0 + 60.0 * std.num.max(s.talk.spots.len(), 2).to_f32()
+        .Fit => 150.0 + 78.0 * std.num.max(s.talk.fit.len(), 1).to_f32() + if s.talk.fit.is_empty() { 40.0 } else { 0.0 }
+        _ => 68.0 + 72.0 * (if s.talk.blind { 4.0 } else { 3.0 }) + 12.0
+    }
+}
+priv fn trim_word(ms: u64) -> str { if ms == 0 { "Off" } else if ms % 60_000 == 0 { "${ms / 60_000} min" } else { "${ms / 1000} seconds" } }
+fn talk_sheet(mut v: ui.View<Msg>, s: State) {
+    match s.sheet {
+        .Part => if s.talk.about is .Some(p) { about_part(mut v, s, p) }
+        .Chapters => chapter_list(mut v, s)
+        .Marks => mark_list(mut v, s)
+        .Write => v.col("write", ui.Box { gap: 14.0, pad: ui.Insets.xy(22.0, 4.0) }) { mut v =>
+            if s.talk.mark is .Some(m) { say(mut v, "w", "${clock(m.ms)} in ${m.part.title}", 14.0, ui.FACE_REGULAR, rgb(DIM)) }
+            v.row("box", ui.Box { h: .Fixed(54.0), align: .Center, style: v.style(ui.Style { bg: .Some(rgb(BG)), radius: 14.0, corners: .Squircle, pad: ui.Insets.xy(14.0, 0.0) }) }) { mut v =>
+                let st = typing(16.0, s.talk.note.is_empty())
+                st.bg = .Some(rgb(BG))
+                let id = v.style(st)
+                v.field("f", "What was it about?", s.talk.note, ui.FieldSpec { h: .Fixed(50.0), style: id }) { move t => .Do(.MarkNote(move t)) }
+            }
+            pill(mut v, "keep", "Keep it", true, .Do(.MarkKeep))
+        }
+        .Rules => if s.talk.page is .Some(p) {
+            let r = p.series.rules.clone()
+            choice(mut v, "intro", "Skip the beginning: ${trim_word(r.intro)}", "Leaves out a jingle or a reading of credits", .Do(.Intro))
+            choice(mut v, "outro", "Skip the end: ${trim_word(r.outro)}", "Goes on to the next one that much earlier", .Do(.Outro))
+            if !p.series.book { choice(mut v, "quiet", if r.quiet { "Out of the inbox" } else { "New episodes go in the inbox" }, if r.quiet { "Tap to have its new episodes there" } else { "Tap to keep them out" }, .Do(.Quiet)) }
+            line(mut v, "all", "Mark all as played", .Do(.PlayedAll(true)))
+            line(mut v, "none", "Mark all as unplayed", .Do(.PlayedAll(false)))
+        }
+        .Spots => {
+            if s.talk.spots.is_empty() { note(mut v, "none", "No other places yet", "") }
+            for i in 0..s.talk.spots.len() { let ago = std.num.max((s.wall() - s.talk.spots[i].at) / 60_000, 0).to_u64(); line(mut v, "s${i}", "${clock(s.talk.spots[i].ms)}, left ${ago_word(ago)}", .Do(.Spot(i))) }
+        }
+        .Fit => {
+            v.row("mins", ui.Box { gap: 6.0, pad: ui.Insets.xy(20.0, 6.0) }) { mut v => for m in [15u64, 25, 40, 60, 90] { chip(mut v, "m${m}", if m < 60 { "${m} min" } else if m == 60 { "1 h" } else { "1½ h" }, s.talk.fit_for == m, .Do(.Fit(m))) } }
+            if s.talk.fit.is_empty() { note(mut v, "none", if s.talk.fit_for == 0 { "How long?" } else { "Nothing fits that well" }, "") }
+            v.col("fit", ui.Box {}) { mut v => for i in 0..s.talk.fit.len() { part_row(mut v, s, .Fit, i, s.talk.fit[i], true) } }
+        }
+        _ => {
+            choice(mut v, "back", "Back by ${s.talk.back} seconds", "Tap to change. Headphone buttons do the same", .Do(.Step(false)))
+            choice(mut v, "ahead", "Ahead by ${s.talk.ahead} seconds", "Tap to change. Several taps add up", .Do(.Step(true)))
+            choice(mut v, "larger", if s.talk.larger == 0 { "Text: usual size" } else { "Text: ${s.talk.larger}% larger" }, "Tap to change, everywhere in Strum", .Do(.Larger))
+            if s.talk.blind { choice(mut v, "blind", "Sign in to Spotify again", "Needed once, for your places from other devices", .Do(.Renew)) }
+        }
+    }
+}
+fn ago_word(min: u64) -> str { if min < 1 { "just now" } else if min < 60 { "${min} min ago" } else if min < 2880 { "${min / 60} h ago" } else { "${min / 1440} days ago" } }
+
+priv fn chapter_list(mut v: ui.View<Msg>, s: State) {
+    let book = if s.talk.now is .Some(p) { p.book } else { false }
+    let far = s.position()
+    let on = if book { chapter_no(s) } else { stop_at(s.talk.stops, far) }
+    let n = if book { s.talk.chapters.len() } else { s.talk.stops.len() }
+    let end = if s.song is .Some(x) { x.ms } else { 0 }
+    for i in 0..n {
+        let (name, ms, done) = if book { let c = s.talk.chapters[i].clone(); (c.title, c.ms, c.done) } else { let t = s.talk.stops[i].clone(); let to = if i + 1 < n { s.talk.stops[i + 1].ms } else { end }; (t.title, if to > t.ms { to - t.ms } else { 0 }, false) }
+        v.row_ix(i, ui.Box { h: .Fixed(60.0 * v.larger), gap: 12.0, align: .Center, pad: ui.Insets.xy(22.0, 0.0), style: v.style(ui.Style { bg: if i == on { .Some(rgb(LINE)) } else { .None }, pressed_bg: .Some(rgb(LINE)) }) }) { mut v =>
+            v.row("n", ui.Box { w: .Fixed(28.0 * v.larger) }) { mut v => if i == on { icon(mut v, "i", .Play, 18.0, rgb(ACCENT)) } else if done { icon(mut v, "i", .Check, 18.0, rgb(DIM)) } else { v.text("t", "${i + 1}", v.style(ink(14.0, ui.FACE_REGULAR, rgb(DIM)))) } }
+            say(mut v, "t", name, 16.0, ui.FACE_MEDIUM, if i == on { rgb(ACCENT) } else { rgb(INK) })
+            v.text("ms", if ms < 60_000 { clock(ms) } else { length(ms) }, v.style(ink(13.5, ui.FACE_REGULAR, rgb(DIM))))
+        }
+        v.on_click(.Do(.Chapter(i)))
+        v.describe(0, "${name}, ${length(ms)}${if i == on { ", playing" } else { "" }}")
+    }
+    v.spacer("end", .Fill, .Fixed(16.0))
+}
+priv fn mark_list(mut v: ui.View<Msg>, s: State) {
+    if s.talk.marks.is_empty() { note(mut v, "none", "No bookmarks yet", "The ribbon in the player keeps the place you’re at."); return }
+    for i in 0..s.talk.marks.len() {
+        let m = s.talk.marks[i].clone()
+        v.row_ix(i, ui.Box { h: .Fixed(70.0 * v.larger), align: .Center, pad: ui.Insets { left: 22.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            v.col("w", ui.Box { h: .Fill, gap: 3.0, justify: .Center, style: v.style(ui.Style { pressed_opacity: .Some(0.6) }) }) { mut v =>
+                say(mut v, "t", if m.note.is_empty() { clock(m.ms) } else { "${clock(m.ms)}  ${m.note}" }, 16.0, ui.FACE_MEDIUM, rgb(INK))
+                say(mut v, "s", m.part.title, 13.5, ui.FACE_REGULAR, rgb(DIM))
+            }
+            v.on_click(.Do(.MarkPlay(i)))
+            v.describe(0, "Play from ${clock(m.ms)} in ${m.part.title}. ${m.note}")
+            round(mut v, "link", "Copy a link to this place", .Link, 48.0, 19.0, rgb(DIM), .None, .Do(.MarkLink(i)))
+            round(mut v, "x", "Delete this bookmark", .Close, 48.0, 17.0, rgb(DIM), .None, .Do(.MarkDrop(i)))
+        }
+    }
+    v.row("out", ui.Box { pad: ui.Insets.xy(22.0, 16.0) }) { mut v => pill(mut v, "p", "Save as a text file", true, .Do(.Export)) }
+}
+/// Everything there is to know and do about one part, and its notes.
+priv fn about_part(mut v: ui.View<Msg>, s: State, p: Part) {
+    let on = p.uri == s.lead()
+    let q = part_now(s, p)
+    v.row("head", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(22.0, 2.0) }) { mut v =>
+        cover(mut v, "art", s, p.art, 72.0, 12.0)
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            v.text_box("t", cut_to(p.title, 70), .Fill, .Hug, v.style(ink(17.0, ui.FACE_BOLD, rgb(INK))))
+            say(mut v, "s", s.part_line(q, false), 13.5, ui.FACE_REGULAR, rgb(DIM))
+        }
+    }
+    v.spacer("sp", .Fill, .Fixed(8.0))
+    if !p.of.is_empty() { line(mut v, "of", "Open ${cut_to(plain_title(p.series), 30)}", .Do(.OpenOf)) }
+    if !p.locked {
+        if !on { line(mut v, "next", "Play next", .Do(.Later(true))); line(mut v, "last", "Add to the end of the queue", .Do(.Later(false))) }
+        if q.at > 0 || p.done { line(mut v, "again", "Play from the beginning", .Do(.Restart)) }
+        line(mut v, "done", if p.done { "Mark as unplayed" } else { "Mark as played" }, .Do(.Played(!p.done)))
+        line(mut v, "older", "Mark everything before it as played", .Do(.PlayedOlder))
+        line(mut v, "spots", "Where you were in it", .Sheet(.Spots))
+    }
+    line(mut v, "link", if q.at > 0 && !p.done { "Copy a link to ${clock(q.at)}" } else { "Copy a link" }, .Do(.Link))
+    let lines = note_lines(p.notes)
+    if lines.len() > 0 {
+        heading(mut v, "hn", "Notes")
+        for i in 0..std.num.min(lines.len(), 80) {
+            let l = lines[i].clone()
+            v.col_ix(i, ui.Box { pad: ui.Insets.xy(22.0, 5.0) }) { mut v =>
+                if l.ms is .Some(ms) {
+                    if ms < p.ms {
+                        v.row("stamp", ui.Box { h: .Hug, style: v.style(ui.Style { pressed_opacity: .Some(0.6) }), pad: ui.Insets.xy(0.0, 9.0) }) { mut v => prose(mut v, "t", l.text, 15.0, rgb(ACCENT)) }
+                        v.on_click(.Do(.Stamp(ms)))
+                        v.describe(0, "Play from ${l.text}")
+                    } else { prose(mut v, "t", l.text, 15.0, rgb(INK)) }
+                } else { prose(mut v, "t", l.text, 15.0, rgb(INK)) }
+                for k in 0..std.num.min(l.links.len(), 6) {
+                    let (name, url) = l.links[k].clone()
+                    v.row_at("url", k, ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center, style: v.style(ui.Style { pressed_opacity: .Some(0.6) }) }) { mut v => say(mut v, "t", "Open ${name}", 14.5, ui.FACE_MEDIUM, rgb(ACCENT)) }
+                    v.on_click(.Do(.Url(url)))
+                    v.describe(0, "Open ${name} in the browser")
+                }
+            }
+        }
+    }
+    v.spacer("end", .Fill, .Fixed(24.0))
+}
+
+/// The queue for speech: how long it takes, and rows to drag into order by their handles.
+fn talk_queue(mut v: ui.View<Msg>, s: State) {
+    let q = s.talk.queue
+    v.row("sumwrap", ui.Box { pad: ui.Insets.xy(22.0, 4.0) }) { mut v =>
+        if q.is_empty() { prose(mut v, "none", "Nothing queued. Drag an episode to the right to add it.", 14.5, rgb(DIM)) }
+        else { say(mut v, "sum", "${length(s.queue_ms())}, until ${s.time_word(s.queue_ms())}", 15.0, ui.FACE_MEDIUM, rgb(INK)) }
+    }
+    let order: Vec<u64> = []
+    for i in 0..q.len() { order.push(i) }
+    if s.talk.lift is .Some((i, dy)) {
+        if i < q.len() {
+            let to = s.lifted_to(i, dy)
+            let rest: Vec<u64> = []
+            for k in order { if k != i { rest.push(k) } }
+            order = []
+            for k in 0..rest.len() + 1 { if k == to { order.push(i) }; if k < rest.len() { order.push(rest[k]) } }
+        }
+    }
+    v.col("rows", ui.Box {}) { mut v => for i in order {
+        let p = q[i].clone()
+        let up = if s.talk.lift is .Some((k, _)) { k == i } else { false }
+        v.row_at("q", i, ui.Box { h: .Fixed(QUEUE_ROW), align: .Center, style: v.style(ui.Style { bg: if up { .Some(rgb(LINE)) } else { .None } }) }) { mut v =>
+            v.row("face", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets { left: 22.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { pressed_opacity: .Some(0.6) }) }) { mut v =>
+                cover(mut v, "art", s, p.art, 46.0, 8.0)
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "t", p.title, 15.5, ui.FACE_MEDIUM, rgb(INK))
+                    say(mut v, "s", s.part_line(p, true), 13.0, ui.FACE_REGULAR, rgb(DIM))
+                }
+            }
+            v.on_click(.Do(.Play(.Queue, i)))
+            v.describe(0, "Play ${p.title}")
+            round(mut v, "x", "Take ${p.title} out of the queue", .Close, 48.0, 16.0, rgb(DIM), .None, .Do(.QueueOut(i)))
+            v.row("grip", ui.Box { w: .Fixed(52.0), h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", .Grip, 22.0, rgb(DIM)) }
+            v.on_drag { ev => .Some(Msg.Do(if ev.kind is .End { .Drop(i, ev.dy) } else if ev.kind is .Cancel { .Drop(i, 0.0) } else { .Lift(i, ev.dy) })) }
+            v.describe(0, "Move ${p.title} up or down")
+        }
+    } }
+    if s.talk.desk.inbox.len() > 0 { v.row("fill", ui.Box { pad: ui.Insets.xy(22.0, 14.0) }) { mut v => pill(mut v, "f", "Add new episodes", true, .Do(.Fill)) } }
+}
+
+/// Speech has numbers of its own, apart from the music's.
+fn talk_stats(mut v: ui.View<Msg>, s: State, w: f32) {
+    let x = s.talk.stats
+    if x.podcasts + x.books == 0 { return }
+    heading(mut v, "ht", "Podcasts and books")
+    v.row("two", ui.Box { gap: 12.0, pad: ui.Insets.xy(22.0, 2.0) }) { mut v =>
+        for (key, name, ms) in [("p", "Podcasts", x.podcasts), ("b", "Books", x.books)] {
+            v.col(key, ui.Box { gap: 2.0 }) { mut v => say(mut v, "n", length(ms), 24.0, ui.FACE_BOLD, rgb(ACCENT)); say(mut v, "t", name, 14.0, ui.FACE_REGULAR, rgb(DIM)) }
+        }
+    }
+    for i in 0..x.shows.len() {
+        v.row_at("show", i, ui.Box { gap: 10.0, pad: ui.Insets.xy(22.0, 6.0) }) { mut v => say(mut v, "t", x.shows[i].key, 15.0, ui.FACE_MEDIUM, rgb(INK)); v.text("l", length(x.shows[i].score.to_u64()), v.style(ink(13.5, ui.FACE_REGULAR, rgb(DIM)))) }
+    }
+    if x.finished.len() > 0 {
+        heading(mut v, "hf", "${x.finished.len()} ${if x.finished.len() == 1 { "book" } else { "books" }} finished")
+        for i in 0..x.finished.len() {
+            v.row_at("fin", i, ui.Box { h: .Fixed(62.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
+                cover(mut v, "art", s, x.finished[i].art, 46.0, 8.0)
+                v.col("w", ui.Box { gap: 2.0 }) { mut v => say(mut v, "t", x.finished[i].title, 15.5, ui.FACE_MEDIUM, rgb(INK)); say(mut v, "b", x.finished[i].by, 13.5, ui.FACE_REGULAR, rgb(DIM)) }
+            }
+        }
+    }
+}

@@ -42,6 +42,7 @@ pub fn main() -> u8 {
 priv fn demo(car: bool) -> u8 needs { ui.WindowHost } {
     let s = strum.demo_state()
     s.car_open = car
+    s.wall_ms = strum.DEMO_NOW
     let r = ui.app.Runner.open<Win, strum.Msg>()
     defer r.close()
     let uploaded = false
@@ -55,6 +56,7 @@ priv fn demo(car: bool) -> u8 needs { ui.WindowHost } {
             { id, s, mut v => if id is .Car { strum.draw_car(s, mut v) } else { strum.draw(s, mut v) } },
             { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) })
         if !more { break }
+        copy_out(mut s, mut r)
         if !uploaded && r.is_open(.Main) && (!car || r.is_open(.Car)) {
             uploaded = true
             for i in 0..strum.DEMO_COVERS { s.pictures.push(strum.Picture { art: "demo:${i}", px: strum.MIDDLE, side: strum.DEMO_SIDE, rgba: strum.demo_cover(i) }) }
@@ -64,6 +66,10 @@ priv fn demo(car: bool) -> u8 needs { ui.WindowHost } {
     if r.has_open_error(.Main) || r.has_open_error(.Car) { 2 } else { 0 }
 }
 
+/// Links to share go where the desktop keeps what's copied.
+priv fn copy_out(mut s: strum.State, mut r: ui.app.Runner<Win, strum.Msg>) needs { ui.WindowHost } {
+    for t in std.mem.take(mut s.copies) { let _ = r.with_window(if r.is_open(.Main) { .Main } else { .Car }) { mut w => let _ = w.clipboard_write(t) } }
+}
 /// The windows there should be. Where they go is for the compositor to say, by their app ids: strum and strum-car.
 priv fn windows(s: strum.State, mut sh: ui.app.Shell<Win, strum.Msg>) {
     if s.phone_open { sh.window(.Main, "Strum", 412.0, 860.0); sh.on_close(.Show(.Phone, false)) }
@@ -122,6 +128,8 @@ priv fn run(sim: str, path: str, session: strum.live.Session, car: bool) -> u8
         let g = fork { heed(l) }
         let h = fork { l.remember_all(zone) }
         let i = fork { l.answer_door() }
+        let j = fork { l.ride() }
+        s.zone = zone
         s.with_diary()
         if session.on() { s.load() }
         let code = show(l, mut s)
@@ -144,6 +152,7 @@ priv fn run(sim: str, path: str, session: strum.live.Session, car: bool) -> u8
         std.tasks.Task.join_ok(move f)
         std.tasks.Task.join_ok(move g)
         std.tasks.Task.join_ok(move i)
+        std.tasks.Task.join_ok(move j)
         code
     }
 }
@@ -160,13 +169,16 @@ priv fn heed(l: strum.live.Live) needs { std.sys.Clock, std.sys.Fs, std.sys.Proc
 }
 priv fn stops() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } { std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int, std.sys.Signal.Hup])? }
 
-priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, std.sys.Fs, ui.WindowHost } {
+priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Fs, ui.WindowHost } {
     let r = ui.app.Runner.open<Win, strum.Msg>()
     defer r.close()
     let due = strum.live.Dues.new()
     loop {
         l.carry_out(mut s, mut due)
         s.now_ns = r.now_ns()
+        s.wall_ms = std.sys.Clock.wall().ns / 1000000 - (s.now_ns / 1000000).to_i64()
+        l.show_face(s)
+        copy_out(mut s, mut r)
         let more = r.next(mut s,
             { s, mut sh =>
                 windows(s, mut sh)

@@ -1,0 +1,948 @@
+/// What Strum does with speech: it knows where every part was left, moves on by seconds instead of
+/// songs, keeps a queue of its own, and says what comes next.
+namespace strum
+
+fn pen(mut s: State, move x: Say) { jot(mut s, .Say(move x)) }
+fn part_kind(s: State) -> str { if s.talk.now is .Some(p) { if p.book { return "chapter" } }; "episode" }
+fn song_for(p: Part) -> Song { Song { uri: p.uri.clone(), title: p.title.clone(), artist: p.series.clone(), album: p.series.clone(), art: p.art.clone(), ms: p.ms } }
+fn copy_parts(l: Vec<Part>) -> Vec<Part> { let out: Vec<Part> = []; for x in l { out.push(x.clone()) }; out }
+fn tail(uri: str) -> str { let p = uri.split(":"); p[p.len() - 1].clone() }
+
+pub fn State.parts(s: State, w: Where) -> view Vec<Part> {
+    match w {
+        .Going => s.talk.desk.going
+        .Inbox => s.talk.desk.inbox
+        .Page => if s.talk.page is .Some(p) { p.rows } else { s.talk.queue }
+        .Queue => s.talk.queue
+        .Found => s.talk.found
+        .Near => s.talk.near
+        .Fit => s.talk.fit
+    }
+}
+pub fn State.series(s: State, w: Which) -> view Vec<Series> {
+    match w { .Shows => s.talk.desk.shows, .Books => s.talk.desk.books, .FoundShows => s.talk.found_shows, .FoundBooks => s.talk.found_books, .Near => s.talk.near_series }
+}
+/// All that's known of a podcast or book from the lists at hand.
+fn series_like(s: State, uri: str, title: str, art: str, book: bool) -> Series {
+    if s.talk.page is .Some(p) { if p.series.uri == uri { return p.series.clone() } }
+    for l in [Which.Shows, .Books, .FoundShows, .FoundBooks, .Near] { let n = s.series(l).len(); for i in 0..n { if s.series(l)[i].uri == uri { return s.series(l)[i].clone() } } }
+    Series { uri: uri.clone(), id: tail(uri), title: title.clone(), art: art.clone(), book }
+}
+/// A part from the lists at hand.
+priv fn known_part(s: State, uri: str) -> Option<Part> {
+    for x in s.talk.chapters { if x.uri == uri { return .Some(x.clone()) } }
+    if s.talk.page is .Some(p) { for x in p.parts { if x.uri == uri { return .Some(x.clone()) } } }
+    for w in [Where.Going, .Inbox, .Queue, .Found, .Near] { let n = s.parts(w).len(); for i in 0..n { if s.parts(w)[i].uri == uri { return .Some(s.parts(w)[i].clone()) } } }
+    if s.talk.about is .Some(p) { if p.uri == uri { return .Some(p.clone()) } }
+    .None
+}
+/// Changes a part wherever it's shown.
+priv fn patch_part(mut s: State, uri: str, change: |mut Part| -> ()) {
+    for i in 0..s.talk.chapters.len() { if s.talk.chapters[i].uri == uri { change(mut s.talk.chapters[i]) } }
+    for i in 0..s.talk.desk.going.len() { if s.talk.desk.going[i].uri == uri { change(mut s.talk.desk.going[i]) } }
+    for i in 0..s.talk.desk.inbox.len() { if s.talk.desk.inbox[i].uri == uri { change(mut s.talk.desk.inbox[i]) } }
+    for i in 0..s.talk.queue.len() { if s.talk.queue[i].uri == uri { change(mut s.talk.queue[i]) } }
+    for i in 0..s.talk.found.len() { if s.talk.found[i].uri == uri { change(mut s.talk.found[i]) } }
+    for i in 0..s.talk.near.len() { if s.talk.near[i].uri == uri { change(mut s.talk.near[i]) } }
+    if s.talk.about is .Some(p) { if p.uri == uri { let q = p.clone(); change(mut q); s.talk.about = .Some(q) } }
+    if s.talk.page is .Some(p) {
+        let q = p.clone()
+        let hit = false
+        for i in 0..q.parts.len() { if q.parts[i].uri == uri { change(mut q.parts[i]); hit = true } }
+        if hit { q.arrange(); s.talk.page = .Some(q) }
+    }
+}
+
+// --- Playing ---
+
+/// Shuffling and repeating are for music; both are put back when it returns.
+priv fn modes(mut s: State, shuffle: bool, repeat: Repeat, mut cmds: ui.Cmds<Msg>) {
+    if s.shuffle != shuffle { act(mut s, .Shuffle, mut cmds) }
+    for _ in 0..3u64 { if s.repeat != repeat { act(mut s, .Repeat, mut cmds) } }
+}
+/// Speech gives way to something else: its place is written down first.
+fn put_down(mut s: State) {
+    s.talk.asked = ""
+    s.talk.ended = false
+    s.talk.land = .None
+    s.talk.tapping = false
+    if s.talk.now is .None { return }
+    last_place(mut s)
+    s.talk.now = .None
+    s.talk.on = false
+    s.talk.stops = []
+    s.talk.next = .None
+    s.rate = 1.0
+    pen(mut s, .Front)
+}
+fn last_place(mut s: State) {
+    if s.talk.now is .Some(p) {
+        if p.uri != s.lead() || (s.position() == 0 && s.talk.last_ms > 0) { set_place(mut s, p.clone(), s.talk.last_ms); return }
+        let far = s.position()
+        set_place(mut s, p.clone(), far)
+    }
+}
+priv fn set_place(mut s: State, p: Part, ms: u64) {
+    if ms == 0 { return }
+    pen(mut s, .Place { part: slim(p), ms })
+    pen(mut s, .Spot { part: slim(p), ms })
+    stay(mut s, p, ms)
+}
+/// The place in the lists on show.
+priv fn stay(mut s: State, p: Part, ms: u64) {
+    let now = s.wall()
+    let done = heard_out(ms, p.ms, p.book)
+    patch_part(mut s, p.uri) { mut x => x.at = ms; x.heard = now; x.done = done; x.fresh = false }
+}
+/// Without its notes, which the diary has already.
+priv fn slim(p: Part) -> Part { let q = p.clone(); q.notes = ""; q }
+
+/// Takes a part as the one that's on.
+priv fn take(mut s: State, p: Part, mut cmds: ui.Cmds<Msg>) {
+    let q = p.clone()
+    q.fresh = false
+    s.talk.asked = q.uri.clone()
+    s.talk.ended = false
+    s.talk.next = .None
+    s.talk.on = false
+    s.talk.last_ms = 0
+    s.talk.placed_ns = s.now_ns
+    s.talk.rules = series_like(s, q.of, "", "", q.book).rules
+    s.talk.stops = stops_in(q.notes, q.ms)
+    let other = if s.talk.chapters.len() > 0 { s.talk.chapters[0].of != q.of } else { true }
+    if other { s.talk.chapters = [] }
+    if q.book && other {
+        // The book's own page has them, or else the diary.
+        if s.demo { s.talk.chapters = demo_parts(series_like(s, q.of, q.series, q.art, true)) } else if s.talk.page is .Some(pg) { if pg.series.uri == q.of { s.talk.chapters = in_order(pg.parts) } }
+        if s.talk.chapters.is_empty() { if s.mine.on { pen(mut s, .Chapters(q.of.clone())) } else { let b = series_like(s, q.of, q.series, q.art, true); ask(mut s, .Parts(b, 0, false), strum.wire.chapters(tail(q.of), 0)) } }
+    }
+    pen(mut s, .Next(q.uri.clone()))
+    pen(mut s, .Front)
+    // Its notes, and how far it was heard on other devices.
+    ask(mut s, .Part(q.uri.clone()), if q.book { strum.wire.chapter(tail(q.uri)) } else { strum.wire.episode(tail(q.uri)) })
+    s.talk.now = .Some(q)
+}
+priv fn in_order(l: Vec<Part>) -> Vec<Part> {
+    let out = copy_parts(l)
+    out.sort_by { a, b => if a.no < b.no { .Less } else if a.no > b.no { .Greater } else { .Equal } }
+    out
+}
+
+/// Plays a part from where it was left, or from `at`.
+pub fn speak(mut s: State, part: Part, at: Option<u64>, mut cmds: ui.Cmds<Msg>) {
+    if part.locked { s.say("Spotify doesn’t let this account play that one", mut cmds); return }
+    if s.talk.now is .Some(_) { last_place(mut s) }
+    else if s.song is .Some(_) && !is_talk(s.lead()) {
+        let m = moment(s)
+        s.talk.music = .Some(m)
+        pen(mut s, .Music(moment(s)))
+        s.talk.modes = .Some((s.shuffle, s.repeat))
+    }
+    modes(mut s, false, .Off, mut cmds)
+    let rules = series_like(s, part.of, "", "", part.book).rules
+    let ms = at ?? begin_ms(part, rules, s.wall())
+    take(mut s, part, mut cmds)
+    s.talk.paused = 0
+    s.talk.tapping = false
+    s.talk.direct = false
+    s.context = ""
+    s.mine.from = .None
+    s.mine.act = .None
+    let song = song_for(part)
+    s.list = [song.clone()]
+    s.past = []
+    s.queue = []
+    s.picked = 0
+    // The chapters that follow go along, so that there's no gap between them.
+    if part.book { for x in s.talk.chapters { if x.no > part.no && !x.locked && s.queue.len() < 49 { s.queue.push(song_for(x)) } } }
+    show(mut s, song)
+    s.base_ms = ms
+    s.talk.last_ms = ms
+    s.talk.land = .Some(ms)
+    s.mine.chosen = part.uri.clone()
+    s.playing = true
+    start_over(mut s, mut cmds)
+}
+
+/// Runs after every message, once the music has been counted.
+fn mind(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let uri = s.lead()
+    if s.talk.now is .Some(was) { if was.uri != uri {
+        let p = was.clone()
+        if p.ms > 0 && s.talk.last_ms + 3500 >= p.ms {
+            finish(mut s, p)
+            let i = chapter_no(s) + 1
+            if p.book && i < s.talk.chapters.len() && s.talk.chapters[i].uri == uri {
+                // Spotify went on to the next chapter by itself.
+                let c = s.talk.chapters[i].clone()
+                take(mut s, c, mut cmds)
+                if s.mine.sleep is .Song { nod_off(mut s, mut cmds) }
+            } else { after(mut s, p, mut cmds) }
+            return
+        }
+        // Someone put on something else.
+        last_place(mut s)
+        s.talk.now = .None
+    } }
+    if !is_talk(uri) { s.talk.on = false; return }
+    if s.talk.now is .None {
+        let song = if s.song is .Some(x) { x.clone() } else { return }
+        let p = known_part(s, uri) ?? Part { uri: uri.clone(), id: tail(uri), title: song.title.clone(), series: song.artist.clone(), art: song.art.clone(), ms: song.ms }
+        let ended = s.talk.ended
+        take(mut s, p, mut cmds)
+        s.talk.ended = ended
+        s.talk.last_ms = s.position()
+        pen(mut s, .Part(uri.clone()))
+    }
+    let p = if s.talk.now is .Some(x) { x.clone() } else { return }
+    let sounding = s.playing && !s.waiting && !s.starting
+    let far = s.position()
+    if s.talk.on && !s.playing && !s.starting && !s.talk.tapping && p.ms > 0 && s.talk.last_ms + 3500 >= p.ms { finish(mut s, p); s.talk.on = false; after(mut s, p, mut cmds); return }
+    if sounding && s.talk.land is .Some(ms) {
+        // Spotify may have begun it where it thinks best.
+        s.talk.land = .None
+        if far > ms + 4000 || far + 4000 < ms { go_to(mut s, ms, mut cmds); return }
+    }
+    // Asked for but not sounding yet, the place is where it's to begin.
+    if s.starting || s.waiting { return }
+    if s.talk.on && !sounding {
+        s.talk.paused = s.wall()
+        set_place(mut s, p, far)
+        pen(mut s, .Front)
+    } else if sounding && s.now_ns >= s.talk.placed_ns + 5_000_000_000 {
+        s.talk.placed_ns = s.now_ns
+        if far > 0 { pen(mut s, .Place { part: slim(p), ms: far }) }
+    }
+    s.talk.on = sounding
+    s.talk.last_ms = far
+    if sounding && s.talk.rules.outro > 0 && p.ms > s.talk.rules.outro * 4 && far + s.talk.rules.outro >= p.ms { finish(mut s, p); after(mut s, p, mut cmds); return }
+    // At the hour a sleep timer is usually set, one is offered, once a night.
+    if sounding && s.mine.sleep is .Off && s.talk.desk.bed >= 3 && (s.talk.bed_ns == 0 || s.now_ns > s.talk.bed_ns + 43_200_000_000_000) && s.toast.is_empty() {
+        s.talk.bed_ns = std.num.max(s.now_ns, 1)
+        offer(mut s, "Stop in 30 minutes?", .Bed, mut cmds)
+    }
+}
+priv fn finish(mut s: State, p: Part) {
+    pen(mut s, .Done([p.uri.clone()], true))
+    patch_part(mut s, p.uri) { mut x => x.done = true; x.fresh = false }
+    drop_part(mut s.talk.desk.going, p.uri)
+    drop_part(mut s.talk.desk.inbox, p.uri)
+}
+priv fn drop_part(mut l: Vec<Part>, uri: str) { let out: Vec<Part> = []; for x in l { if x.uri != uri { out.push(x.clone()) } }; l = out }
+priv fn nod_off(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.mine.sleep = .Off
+    if s.playing { act(mut s, .Toggle, mut cmds) }
+    s.talk.slept_ns = s.now_ns
+    offer(mut s, "Good night", .MoreSleep, mut cmds)
+}
+/// One part is over: the next in the queue, then the next chapter, or else an offer.
+priv fn after(mut s: State, p: Part, mut cmds: ui.Cmds<Msg>) {
+    let i = chapter_no(s)
+    let next = s.talk.next.clone()
+    s.talk.now = .None
+    s.talk.on = false
+    if !(s.mine.sleep is .Song) {
+        if s.talk.queue.len() > 0 { let q = s.talk.queue[0].clone(); out_of_queue(mut s, 0); speak(mut s, q, .None, mut cmds); return }
+        if p.book { for k in i + 1..s.talk.chapters.len() { if !s.talk.chapters[k].locked { let c = s.talk.chapters[k].clone(); speak(mut s, c, .Some(0), mut cmds); return } } }
+    }
+    let sleepy = s.mine.sleep is .Song
+    if sleepy { nod_off(mut s, mut cmds) } else if s.playing { act(mut s, .Toggle, mut cmds) }
+    // Whatever Spotify would like to go on with, the part that was asked for stays on show.
+    if s.lead() != p.uri { show(mut s, song_for(p)) }
+    s.base_ms = 0
+    s.at_ns = s.now_ns
+    take(mut s, p, mut cmds)
+    s.talk.next = next.clone()
+    s.talk.ended = true
+    s.talk.ended_ns = s.now_ns
+    if !sleepy { if next is .Some(n) { offer(mut s, "Next: ${cut_to(n.title, 28)}", .Speak(n.clone()), mut cmds) } }
+}
+/// Which chapter is on, among those of its book.
+pub fn chapter_no(s: State) -> u64 {
+    if s.talk.now is .Some(p) { for i in 0..s.talk.chapters.len() { if s.talk.chapters[i].uri == p.uri { return i } } }
+    0
+}
+
+/// Goes back a little on resuming. True if something else has to be started instead.
+fn ease_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !is_talk(s.lead()) || s.talk.paused == 0 { return }
+    // Away that long, it may have been heard further on another device.
+    if s.wall() - s.talk.paused > 600_000 && !s.demo { if s.talk.now is .Some(p) { ask(mut s, .Part(p.uri.clone()), if p.book { strum.wire.chapter(tail(p.uri)) } else { strum.wire.episode(tail(p.uri)) }) } }
+    let back = std.num.max(rewind(s.wall() - s.talk.paused), s.talk.jolt)
+    s.talk.paused = 0
+    s.talk.jolt = 0
+    if back == 0 { return }
+    let far = s.base_ms
+    s.base_ms = if far > back { far - back } else { 0 }
+    s.talk.last_ms = s.base_ms
+    if s.loaded && s.here { tell_deck(mut s, deck_seek(s.base_ms)) } else if !s.here && !s.demo { tell(mut s, strum.wire.seek(s.base_ms), mut cmds) }
+}
+
+/// Moves to another place. A long way, by hand, can be taken back.
+fn jump(mut s: State, ms: u64, by_hand: bool, mut cmds: ui.Cmds<Msg>) {
+    let p = if s.talk.now is .Some(x) { x.clone() } else { go_to(mut s, ms, mut cmds); return }
+    let from = s.position()
+    let far = if from > ms { from - ms } else { ms - from }
+    if far > 20_000 && from > 5000 { pen(mut s, .Spot { part: slim(p), ms: from }) }
+    s.talk.paused = 0
+    s.talk.last_ms = ms
+    s.talk.land = .None
+    go_to(mut s, ms, mut cmds)
+    pen(mut s, .Place { part: slim(p), ms })
+    if by_hand && far > 60_000 && from > 5000 { offer(mut s, "You were at ${clock(from)}", .Jump(p.uri.clone(), from), mut cmds) }
+}
+
+/// Back or ahead by some seconds. Taps in a row add up, and Spotify is told once they stop.
+fn hop_by(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
+    let p = if s.talk.now is .Some(x) { x.clone() } else { return }
+    let step = (if ahead { s.talk.ahead } else { s.talk.back }) * 1000
+    let from = s.position()
+    let i = chapter_no(s)
+    if !ahead && p.book && from < step && i > 0 && s.talk.chapters.len() > 0 {
+        // Back over the start of the chapter, into the one before.
+        let c = s.talk.chapters[i - 1].clone()
+        let on = s.playing
+        if !c.locked && c.ms > step && on { speak(mut s, c, .Some(c.ms - (step - from)), mut cmds); return }
+    }
+    let to = if ahead { std.num.min(from + step, if p.ms > 1000 { p.ms - 1000 } else { from }) } else if from > step { from - step } else { 0 }
+    if !s.talk.tapping || s.now_ns > s.talk.tapped_ns + 1_500_000_000 { s.talk.tapped = 0; s.talk.came_from = from }
+    s.talk.tapped += if ahead { step.to_i64() } else { 0 - step.to_i64() }
+    s.talk.tapped_ns = s.now_ns
+    s.talk.tapping = true
+    s.talk.tap_no += 1
+    s.base_ms = to
+    s.at_ns = s.now_ns
+    s.talk.last_ms = to
+    cmds.after(std.time.millis(450), .Do(.Land(s.talk.tap_no)))
+}
+/// "+1 min" while the taps are being added up.
+pub fn State.tap_word(s: State) -> str {
+    if !s.talk.tapping || s.talk.tapped == 0 { return "" }
+    let n = (if s.talk.tapped < 0 { 0 - s.talk.tapped } else { s.talk.tapped }) / 1000
+    let t = if n < 60 { "${n} s" } else if n % 60 == 0 { "${n / 60} min" } else { "${n / 60} min ${n % 60} s" }
+    "${if s.talk.tapped < 0 { "−" } else { "+" }}${t}"
+}
+/// The chapter before or after: of the book, or by the times in the episode's notes.
+priv fn turn(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
+    let far = s.position()
+    let p = if s.talk.now is .Some(x) { x.clone() } else { return }
+    if p.book && s.talk.chapters.len() > 1 {
+        let i = chapter_no(s)
+        if !ahead && (far > 5000 || i == 0) { jump(mut s, 0, true, mut cmds); return }
+        let k = if ahead { i + 1 } else { i - 1 }
+        if k < s.talk.chapters.len() { let c = s.talk.chapters[k].clone(); speak(mut s, c, .Some(0), mut cmds); offer(mut s, "${cut_to(c.title, 26)}", .Jump(p.uri.clone(), far), mut cmds) } else { s.say("That was the last chapter", mut cmds) }
+        return
+    }
+    if s.talk.stops.len() > 0 {
+        let i = stop_at(s.talk.stops, far)
+        if ahead { if i + 1 < s.talk.stops.len() { let ms = s.talk.stops[i + 1].ms; jump(mut s, ms, true, mut cmds); return } }
+        else { let ms = if far > s.talk.stops[i].ms + 5000 || i == 0 { s.talk.stops[i].ms } else { s.talk.stops[i - 1].ms }; jump(mut s, ms, true, mut cmds); return }
+    }
+    if !ahead { jump(mut s, 0, true, mut cmds); return }
+    // Past the end of an episode comes the next one.
+    if s.talk.queue.len() > 0 { let q = s.talk.queue[0].clone(); out_of_queue(mut s, 0); speak(mut s, q, .None, mut cmds) }
+    else if s.talk.next is .Some(n) { let q = n.clone(); speak(mut s, q, .None, mut cmds) }
+    else { s.say("Nothing comes after this", mut cmds) }
+}
+
+/// Headphones, lock screens and cars.
+fn remote(mut s: State, what: Remote, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Toggle => act(mut s, .Toggle, mut cmds)
+        .Play => if !s.playing { act(mut s, .Toggle, mut cmds) }
+        .Pause | .Stop => if s.playing { act(mut s, .Toggle, mut cmds) }
+        .Next => act(mut s, .Next, mut cmds)
+        .Previous => act(mut s, .Previous, mut cmds)
+        .Raise => act(mut s, .Show(.Phone, true), mut cmds)
+        .By(ms) => { let to = s.position().to_i64() + ms; let at = if to < 0 { 0 } else { to.to_u64() }; if is_talk(s.lead()) { jump(mut s, at, true, mut cmds) } else { go_to(mut s, at, mut cmds) } }
+        .To(ms) => if is_talk(s.lead()) { jump(mut s, ms, true, mut cmds) } else { go_to(mut s, ms, mut cmds) }
+    }
+}
+/// The headphones or the speaker are gone, and the room shouldn't hear the rest.
+fn unplugged(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.playing || !s.here { return }
+    act(mut s, .Toggle, mut cmds)
+    s.talk.jolt = 5000
+    s.say("Paused, since the headphones are gone", mut cmds)
+}
+
+/// An episode is over and stays on show; Spotify may be going on with something nobody asked for.
+fn uninvited(mut s: State, uri: str) -> bool { s.talk.ended && uri != s.lead() && s.now_ns < s.talk.ended_ns + 10_000_000_000 }
+
+// --- Counting ---
+
+fn spoke(mut s: State, song: Song, ms: u64) {
+    let p = known_part(s, song.uri) ?? if s.talk.now is .Some(x) { x.clone() } else { Part {} }
+    if p.uri != song.uri { p = Part { uri: song.uri.clone(), id: tail(song.uri), title: song.title.clone(), series: song.artist.clone(), art: song.art.clone(), ms: song.ms } }
+    pen(mut s, .Spoke { part: slim(p), ms })
+}
+fn slept(mut s: State) { if is_talk(s.lead()) { let ms = s.position(); let uri = s.lead(); pen(mut s, .Slept(uri, ms)) } }
+
+// --- The queue ---
+
+fn keep_queue(mut s: State) { let q: Vec<Part> = []; for x in s.talk.queue { q.push(slim(x)) }; pen(mut s, .Queue(q)) }
+priv fn out_of_queue(mut s: State, i: u64) {
+    let q: Vec<Part> = []
+    for k in 0..s.talk.queue.len() { if k != i { q.push(s.talk.queue[k].clone()) } }
+    s.talk.queue = q
+    keep_queue(mut s)
+}
+fn queue_up(mut s: State, p: Part, first: bool, mut cmds: ui.Cmds<Msg>) {
+    let q: Vec<Part> = []
+    if first { q.push(p.clone()) }
+    for x in s.talk.queue { if x.uri != p.uri { q.push(x.clone()) } }
+    if !first { q.push(p.clone()) }
+    s.talk.queue = q
+    keep_queue(mut s)
+    s.say(if first { "Playing next: ${cut_to(p.title, 28)}" } else { "At the end of the queue: ${cut_to(p.title, 24)}" }, mut cmds)
+}
+/// How long the queue takes from now, with what's left of the part that's on.
+pub fn State.queue_ms(s: State) -> u64 {
+    let ms = 0u64
+    if s.talk.now is .Some(p) { let far = s.position(); if p.ms > far && !s.talk.ended { ms += p.ms - far } }
+    for x in s.talk.queue { if x.ms > x.at && !x.done { ms += x.ms - x.at } else { ms += x.ms } }
+    (ms.to_f64() / s.rate).to_u64()
+}
+/// Where a row dragged `dy` points from place `i` would go.
+pub fn State.lifted_to(s: State, i: u64, dy: f32) -> u64 {
+    let steps = (dy / QUEUE_ROW + (if dy < 0.0 { -0.5 } else { 0.5 })).to_i64()
+    let to = i.to_i64() + steps
+    let last = s.talk.queue.len().to_i64() - 1
+    (if to < 0 { 0 } else if to > last { last } else { to }).to_u64()
+}
+pub const QUEUE_ROW: f32 = 68.0
+
+// --- What's tapped ---
+
+fn leave_room(mut s: State) { s.talk.room = if s.talk.room is .Series && s.talk.from_inbox { .Inbox } else { .Lists }; s.talk.from_inbox = false; s.talk.page = .None; pen(mut s, .Front) }
+fn forget_found(mut s: State) { s.talk.found = []; s.talk.found_shows = []; s.talk.found_books = []; s.talk.near = []; s.talk.near_series = [] }
+fn sheet_opened(mut s: State, which: Sheet) {
+    if which is .Marks { let uri = if s.talk.page is .Some(p) { p.series.uri.clone() } else if s.talk.now is .Some(p) { p.of.clone() } else { return }; s.talk.marks = []; pen(mut s, .Marks(uri)) }
+    if which is .Spots { if s.talk.about is .Some(p) { let uri = p.uri.clone(); s.talk.spots = []; pen(mut s, .Spots(uri)) } }
+    if which is .Queue { let q = copy_parts(s.talk.queue); art_for(mut s, q) }
+    if which is .Fit { s.talk.fit = []; s.talk.fit_for = 0 }
+}
+fn art_for(mut s: State, l: Vec<Part>) { for i in 0..std.num.min(l.len(), ROWS) { seek_one(mut s, l[i].art, SMALL) } }
+priv fn open_series(mut s: State, x: Series) {
+    s.talk.from_inbox = s.talk.room is .Inbox
+    s.sheet = .None
+    s.player_open = false
+    s.page = .None
+    s.talk.room = .Series
+    seek_one(mut s, x.art, MIDDLE)
+    s.talk.page = .Some(SeriesPage { series: x.clone() })
+    if s.demo { change_page(mut s) { mut p => p.parts = demo_parts(x); p.loading = false; p.pace = 34 * 60_000 }; return }
+    if s.mine.on { pen(mut s, .Open(x.clone())) } else { fetch_parts(mut s, x, 0) }
+}
+priv fn fetch_parts(mut s: State, x: Series, from: u64) {
+    let id = tail(x.uri)
+    ask(mut s, .Parts(x.clone(), from, false), if x.book { strum.wire.chapters(id, from) } else { strum.wire.episodes(id, from, 50) })
+}
+priv fn show_part(mut s: State, p: Part) {
+    s.talk.about = .Some(p.clone())
+    s.sheet = .Part
+    seek_one(mut s, p.art, SMALL)
+    // Lists come without the longer notes.
+    if p.notes.is_empty() { pen(mut s, .Part(p.uri.clone())); ask(mut s, .Part(p.uri.clone()), if p.book { strum.wire.chapter(tail(p.uri)) } else { strum.wire.episode(tail(p.uri)) }) }
+}
+priv fn part_in(s: State, w: Where, i: u64) -> Option<Part> { if i < s.parts(w).len() { .Some(s.parts(w)[i].clone()) } else { .None } }
+priv fn change_page(mut s: State, change: |mut SeriesPage| -> ()) {
+    if s.talk.page is .Some(p) { let q = p.clone(); change(mut q); q.arrange(); s.talk.page = .Some(q) }
+}
+priv fn next_of(steps: [u64], now: u64) -> u64 { for x in steps { if x > now { return x } }; steps[0] }
+const SKIPS: [u64; 6] = [5, 10, 15, 30, 45, 60]
+const TRIMS: [u64; 8] = [0, 10, 15, 30, 45, 60, 90, 120]
+priv fn set_played(mut s: State, uris: Vec<str>, on: bool) {
+    pen(mut s, .Done(uris.clone(), on))
+    for u in uris {
+        patch_part(mut s, u) { mut x => x.done = on; x.at = 0; x.fresh = false }
+        if on { drop_part(mut s.talk.desk.going, u); drop_part(mut s.talk.desk.inbox, u) }
+    }
+}
+priv fn rules(mut s: State, change: |mut Rules| -> ()) {
+    let p = if s.talk.page is .Some(x) { x.clone() } else { return }
+    change(mut p.series.rules)
+    if s.talk.now is .Some(n) { if n.of == p.series.uri { s.talk.rules = p.series.rules.clone() } }
+    pen(mut s, .Rules(p.series.uri.clone(), p.series.rules.clone()))
+    p.arrange()
+    s.talk.page = .Some(p)
+}
+/// Where a link leads to a part, at a time in it.
+pub fn link_at(uri: str, ms: u64) -> str { "https://open.spotify.com/episode/${tail(uri)}?t=${ms / 1000}" }
+
+fn talk(mut s: State, what: Do, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Play(w, i) => {
+            let .Some(p) = part_in(s, w, i) else { return }
+            let on = if s.talk.now is .Some(x) { x.uri == p.uri && !s.talk.ended } else { false }
+            if w is .Queue { out_of_queue(mut s, i); s.sheet = .None }
+            if w is .Fit { s.sheet = .None }
+            if on { if !s.playing { act(mut s, .Toggle, mut cmds) } else { act(mut s, .Player(true), mut cmds) }; return }
+            speak(mut s, p, .None, mut cmds)
+        }
+        .About(w, i) => if move part_in(s, w, i) is .Some(p) { show_part(mut s, p) }
+        .AboutNow => if s.talk.now is .Some(p) { let q = p.clone(); show_part(mut s, q) }
+        .Open(w, i) => if i < s.series(w).len() { let x = s.series(w)[i].clone(); open_series(mut s, x) }
+        .OpenOf => if s.talk.about is .Some(p) { let q = p.clone(); if !q.of.is_empty() { let x = series_like(s, q.of, q.series, q.art, q.book); open_series(mut s, x) } }
+        .OpenNow => if s.talk.now is .Some(p) { let q = p.clone(); if !q.of.is_empty() { let x = series_like(s, q.of, q.series, q.art, q.book); open_series(mut s, x) } }
+        .Section(x) => { s.talk.section = x; pen(mut s, .Front) }
+        .Rank(x) => { s.talk.rank = x; rank(mut s) }
+        .Skip(ahead) => hop_by(mut s, ahead, mut cmds)
+        .Land(no) => if no == s.talk.tap_no && s.talk.tapping {
+            s.talk.tapping = false
+            let to = s.base_ms
+            let from = s.talk.came_from
+            go_to(mut s, s.position(), mut cmds)
+            let far = if from > to { from - to } else { to - from }
+            if far > 60_000 { if s.talk.now is .Some(p) { let uri = p.uri.clone(); offer(mut s, "You were at ${clock(from)}", .Jump(uri, from), mut cmds) } }
+        }
+        .Chapter(i) => {
+            s.sheet = .None
+            let p = if s.talk.now is .Some(x) { x.clone() } else { return }
+            let far = s.position()
+            if p.book {
+                if i >= s.talk.chapters.len() { return }
+                let c = s.talk.chapters[i].clone()
+                if c.uri == p.uri { jump(mut s, 0, true, mut cmds) } else { speak(mut s, c, .Some(0), mut cmds); if far > 5000 { offer(mut s, "You were in ${cut_to(p.title, 20)}", .Jump(p.uri.clone(), far), mut cmds) } }
+            } else if i < s.talk.stops.len() { let ms = s.talk.stops[i].ms; jump(mut s, ms, true, mut cmds) }
+        }
+        .Turn(ahead) => turn(mut s, ahead, mut cmds)
+        .Drag { x, y, over } => {
+            let len = if s.song is .Some(g) { g.ms } else { return }
+            if len == 0 { return }
+            // The further the finger is from the bar, the finer it moves.
+            let away = if y < 0.0 { 0.0 - y } else { y }
+            let fine: f32 = if away > 140.0 { 0.05 } else if away > 70.0 { 0.25 } else { 1.0 }
+            let at = s.scrub ?? x
+            let last = s.talk.finger
+            let to = if last is .Some(l) { if fine == 1.0 && s.talk.coarse { x } else { ui.clamp01(at + (x - l) * fine) } } else { x }
+            if fine != 1.0 { s.talk.coarse = false } else if last is .None { s.talk.coarse = true }
+            s.talk.finger = .Some(x)
+            s.scrub = .Some(to)
+            if over {
+                s.scrub = .None
+                s.talk.finger = .None
+                s.talk.coarse = true
+                jump(mut s, (len.to_f64() * to.to_f64()).to_u64(), true, mut cmds)
+            }
+        }
+        .Follow => if s.talk.page is .Some(p) {
+            let x = p.series.clone()
+            x.followed = !x.followed
+            // Spotify keeps books under an address of their own.
+            ask(mut s, .Nothing, strum.wire.save(if x.book { "spotify:audiobook:${tail(x.uri)}" } else { x.uri }, x.followed))
+            pen(mut s, .Follow(x.clone(), x.followed))
+            let on = x.followed
+            change_page(mut s) { mut q => q.series.followed = on }
+            s.say(if x.book { if on { "On your shelf" } else { "Off your shelf" } } else if on { "Following" } else { "Not following any more" }, mut cmds)
+        }
+        .Filter(x) => { let had = if s.talk.page is .Some(p) { p.filter == x } else { false }; change_page(mut s) { mut p => p.filter = if had { .All } else { x }; p.shown = ROWS } }
+        .Flip => { let up = if s.talk.page is .Some(p) { oldest_first(p.series, p.parts) } else { return }; rules(mut s) { mut r => r.order = if up { 2 } else { 1 } } }
+        .Find(q) => change_page(mut s) { mut p => p.find = q.clone(); p.shown = ROWS }
+        .Played(on) => if s.talk.about is .Some(p) { let uri = p.uri.clone(); set_played(mut s, [uri], on); s.sheet = .None; s.say(if on { "Marked as played" } else { "Marked as unplayed" }, mut cmds) }
+        .PlayedAll(on) => if s.talk.page is .Some(p) {
+            let uri = p.series.uri.clone()
+            pen(mut s, .AllDone(uri, on))
+            change_page(mut s) { mut q => for i in 0..q.parts.len() { q.parts[i].done = on; q.parts[i].at = 0; q.parts[i].fresh = false } }
+            s.sheet = .None
+            s.say(if on { "All marked as played" } else { "All marked as unplayed" }, mut cmds)
+        }
+        .PlayedOlder => if s.talk.about is .Some(p) {
+            let q = p.clone()
+            pen(mut s, .Older(q.uri.clone()))
+            change_page(mut s) { mut g => for i in 0..g.parts.len() { if (q.book && g.parts[i].no < q.no) || (!q.book && g.parts[i].day < q.day) { g.parts[i].done = true; g.parts[i].fresh = false } } }
+            s.sheet = .None
+            s.say("Everything before it is marked as played", mut cmds)
+        }
+        .Restart => if s.talk.about is .Some(p) {
+            let q = p.clone()
+            s.sheet = .None
+            let on = if s.talk.now is .Some(x) { x.uri == q.uri && !s.talk.ended } else { false }
+            if on { jump(mut s, 0, true, mut cmds) } else { speak(mut s, q, .Some(0), mut cmds) }
+        }
+        .Dismiss(i) => if move part_in(s, .Going, i) is .Some(p) { pen(mut s, .Hide(p.uri.clone(), true)); drop_part(mut s.talk.desk.going, p.uri); offer(mut s, "Its place is kept", .Unhide(p.uri), mut cmds) }
+        .Later(first) => if s.talk.about is .Some(p) { let q = p.clone(); s.sheet = .None; queue_up(mut s, q, first, mut cmds) }
+        .RowDrag(w, i, dx) => s.talk.row_drag = .Some((w, i, dx))
+        .RowDrop(w, i, dx) => {
+            s.talk.row_drag = .None
+            let .Some(p) = part_in(s, w, i) else { return }
+            if dx >= QUEUE_PT { queue_up(mut s, p, false, mut cmds) }
+            else if dx <= 0.0 - QUEUE_PT && w is .Inbox { pen(mut s, .Fresh([p.uri.clone()], false)); drop_part(mut s.talk.desk.inbox, p.uri); offer(mut s, "Out of the inbox", .Unclear([p.uri]), mut cmds) }
+            else if dx <= 0.0 - QUEUE_PT && w is .Queue { let old = copy_parts(s.talk.queue); out_of_queue(mut s, i); offer(mut s, "Out of the queue", .Unqueue(old), mut cmds) }
+        }
+        .QueueOut(i) => { let old = copy_parts(s.talk.queue); out_of_queue(mut s, i); offer(mut s, "Out of the queue", .Unqueue(old), mut cmds) }
+        .Lift(i, dy) => s.talk.lift = .Some((i, dy))
+        .Drop(i, dy) => {
+            s.talk.lift = .None
+            if i >= s.talk.queue.len() { return }
+            let to = s.lifted_to(i, dy)
+            let p = s.talk.queue[i].clone()
+            let rest: Vec<Part> = []
+            for k in 0..s.talk.queue.len() { if k != i { rest.push(s.talk.queue[k].clone()) } }
+            let q: Vec<Part> = []
+            for k in 0..rest.len() + 1 { if k == to { q.push(p.clone()) }; if k < rest.len() { q.push(rest[k].clone()) } }
+            s.talk.queue = q
+            keep_queue(mut s)
+        }
+        .Fill => if s.mine.on { pen(mut s, .Fill) } else { let all = copy_parts(s.talk.desk.inbox); fill_queue(mut s, all, mut cmds) }
+        .Fit(minutes) => { s.talk.fit_for = minutes; if s.mine.on { pen(mut s, .Fit(minutes)) } else { let all = copy_parts(s.talk.desk.going); for x in s.talk.desk.inbox { all.push(x.clone()) }; s.talk.fit = fitting(all, minutes, s.rate) } }
+        .Inbox => { s.talk.room = .Inbox; let l = copy_parts(s.talk.desk.inbox); art_for(mut s, l) }
+        .ClearInbox => {
+            let all: Vec<str> = []
+            for x in s.talk.desk.inbox { all.push(x.uri.clone()) }
+            if all.is_empty() { return }
+            pen(mut s, .Fresh(all.clone(), false))
+            s.talk.desk.inbox = []
+            offer(mut s, "The inbox is empty", .Unclear(all), mut cmds)
+        }
+        .Mark => if s.talk.now is .Some(p) {
+            let ms = s.position()
+            let q = slim(p)
+            if s.mine.on { pen(mut s, .Mark(q, ms)) } else { let m = Mark { id: s.talk.marks.len().to_i64() + 1, part: q, ms }; s.talk.marks.push(m.clone()); marked(mut s, m, mut cmds) }
+        }
+        .MarkNote(t) => s.talk.note = t.clone()
+        .MarkKeep => if s.talk.mark is .Some(m) {
+            let (id, t) = (m.id, s.talk.note.trim().clone())
+            pen(mut s, .MarkNote(id, t.clone()))
+            for i in 0..s.talk.marks.len() { if s.talk.marks[i].id == id { s.talk.marks[i].note = t.clone() } }
+            s.sheet = .None
+            s.say("Kept", mut cmds)
+        }
+        .MarkPlay(i) => if i < s.talk.marks.len() {
+            let m = s.talk.marks[i].clone()
+            s.sheet = .None
+            // From just before it, for the thread of it.
+            let ms = if m.ms > 10_000 { m.ms - 10_000 } else { 0 }
+            go_there(mut s, m.part, ms, mut cmds)
+        }
+        .MarkDrop(i) => if i < s.talk.marks.len() { let id = s.talk.marks[i].id; pen(mut s, .Unmark(id)); let l: Vec<Mark> = []; for x in s.talk.marks { if x.id != id { l.push(x.clone()) } }; s.talk.marks = l }
+        .MarkLink(i) => if i < s.talk.marks.len() { let m = s.talk.marks[i].clone(); s.copies.push(link_at(m.part.uri, m.ms)); s.say("Link copied, starting at ${clock(m.ms)}", mut cmds) }
+        .Link => if s.talk.about is .Some(p) {
+            let q = p.clone()
+            let on = if s.talk.now is .Some(x) { x.uri == q.uri } else { false }
+            let ms = if on { s.position() } else { q.at }
+            s.copies.push(link_at(q.uri, ms))
+            s.sheet = .None
+            s.say(if ms > 0 { "Link copied, starting at ${clock(ms)}" } else { "Link copied" }, mut cmds)
+        }
+        .Export => { let uri = if s.talk.page is .Some(p) { p.series.uri.clone() } else if s.talk.now is .Some(p) { p.of.clone() } else { "" }; pen(mut s, .Export(uri)) }
+        .Spot(i) => if i < s.talk.spots.len() { let ms = s.talk.spots[i].ms; if s.talk.about is .Some(p) { let q = p.clone(); s.sheet = .None; go_there(mut s, q, ms, mut cmds) } }
+        .Quiet => rules(mut s) { mut r => r.quiet = !r.quiet }
+        .Intro => rules(mut s) { mut r => r.intro = next_of(TRIMS, r.intro / 1000) * 1000 }
+        .Outro => rules(mut s) { mut r => r.outro = next_of(TRIMS, r.outro / 1000) * 1000 }
+        .Step(ahead) => {
+            if ahead { s.talk.ahead = next_of(SKIPS, s.talk.ahead) } else { s.talk.back = next_of(SKIPS, s.talk.back) }
+            pen(mut s, .Set(if ahead { "ahead" } else { "back" }, "${if ahead { s.talk.ahead } else { s.talk.back }}"))
+        }
+        .Larger => { s.talk.larger = next_of([0, 15, 30], s.talk.larger); pen(mut s, .Set("larger", "${s.talk.larger}")) }
+        .MoreSleep => more_sleep(mut s, mut cmds)
+        .Woke(go) => {
+            if s.talk.desk.woke is .Some(p) { let q = p.clone(); if go { let ms = q.at; go_there(mut s, q, ms, mut cmds) } }
+            s.talk.desk.woke = .None
+            pen(mut s, .Woke)
+        }
+        .Url(u) => s.orders.push(.Page(u.clone()))
+        .Stamp(ms) => if s.talk.about is .Some(p) { let q = p.clone(); s.sheet = .None; go_there(mut s, q, ms, mut cmds) }
+        .Music => {
+            let m = if s.talk.music is .Some(x) { x.clone() } else { return }
+            put_down(mut s)
+            back_to_modes(mut s, mut cmds)
+            take_up(mut s, m)
+            s.talk.music = .None
+            s.playing = true
+            start_over(mut s, mut cmds)
+        }
+        .Next => if s.talk.next is .Some(n) { let q = n.clone(); speak(mut s, q, .None, mut cmds) }
+        .Check => { s.talk.checking = true; pen(mut s, .Due(s.mine.saver)) }
+        .Renew => { s.talk.renewing = true; s.gate_note = ""; s.gate = .Waiting; s.orders.push(.SignIn(s.client.trim().clone())) }
+    }
+}
+/// Plays a part at a place, or moves there if it's on.
+priv fn go_there(mut s: State, p: Part, ms: u64, mut cmds: ui.Cmds<Msg>) {
+    let on = if s.talk.now is .Some(x) { x.uri == p.uri && !s.talk.ended } else { false }
+    if !on { speak(mut s, p, .Some(ms), mut cmds); return }
+    jump(mut s, ms, true, mut cmds)
+    if !s.playing { act(mut s, .Toggle, mut cmds) }
+}
+fn back_to_modes(mut s: State, mut cmds: ui.Cmds<Msg>) { if s.talk.modes is .Some((a, b)) { s.talk.modes = .None; modes(mut s, a, b, mut cmds) } }
+fn more_sleep(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let stopped = s.mine.sleep is .Off
+    let end = if s.mine.sleep is .At(t) { std.num.max(t, s.now_ns) } else { s.now_ns }
+    unhush(mut s)
+    s.mine.sleep = .At(end + 900_000_000_000)
+    s.talk.slept_ns = 0
+    if stopped && !s.playing { act(mut s, .Toggle, mut cmds) }
+    s.say("Stopping in ${s.sleep_word()}", mut cmds)
+}
+priv fn fill_queue(mut s: State, new: Vec<Part>, mut cmds: ui.Cmds<Msg>) {
+    let old = copy_parts(s.talk.queue)
+    let on = s.lead()
+    let n = 0u64
+    for x in new {
+        let had = x.uri == on
+        for y in s.talk.queue { if y.uri == x.uri { had = true } }
+        if !had && n < 10 { s.talk.queue.push(x.clone()); n += 1 }
+    }
+    if n == 0 { s.say("Nothing new to add", mut cmds); return }
+    keep_queue(mut s)
+    let q = copy_parts(s.talk.queue)
+    art_for(mut s, q)
+    offer(mut s, "${n} ${if n == 1 { "episode" } else { "episodes" }} added", .Unqueue(old), mut cmds)
+}
+priv fn marked(mut s: State, m: Mark, mut cmds: ui.Cmds<Msg>) { s.talk.mark = .Some(m.clone()); offer(mut s, "Bookmark at ${clock(m.ms)}", .Write(m.clone()), mut cmds) }
+
+/// The button beside a message, where it's about speech.
+fn act_talk(mut s: State, move a: Act, mut cmds: ui.Cmds<Msg>) {
+    match move a {
+        .Jump(uri, ms) => {
+            if s.lead() == uri && !s.talk.ended { jump(mut s, ms, false, mut cmds); return }
+            if move known_part(s, uri) is .Some(p) { speak(mut s, p, .Some(ms), mut cmds) }
+        }
+        .Speak(p) => speak(mut s, p, .None, mut cmds)
+        .Write(m) => { s.talk.note = m.note.clone(); s.talk.mark = .Some(move m); s.sheet = .Write }
+        .MoreSleep => more_sleep(mut s, mut cmds)
+        .Bed => own(mut s, .SleepIn(30), mut cmds)
+        .Unhide(uri) => pen(mut s, .Hide(uri, false))
+        .Unclear(uris) => pen(mut s, .Fresh(uris, true))
+        .Unqueue(q) => { s.talk.queue = move q; keep_queue(mut s) }
+        _ => {}
+    }
+}
+priv fn rank(mut s: State) {
+    let l = std.mem.take(mut s.talk.desk.shows)
+    let how = s.talk.rank
+    l.sort_by { a, b =>
+        let first = match how { .Newest => a.newest > b.newest, .Used => a.score > b.score, .Name => std.text.lower(a.title) < std.text.lower(b.title) }
+        let second = match how { .Newest => a.newest < b.newest, .Used => a.score < b.score, .Name => std.text.lower(a.title) > std.text.lower(b.title) }
+        if first { .Less } else if second { .Greater } else { .Equal }
+    }
+    s.talk.desk.shows = l
+}
+
+// --- What the diary says ---
+
+fn said(mut s: State, x: Said, mut cmds: ui.Cmds<Msg>) {
+    match x {
+        .Begin { queue, now, music, back, ahead, larger } => {
+            s.talk.queue = queue.clone()
+            s.talk.back = back
+            s.talk.ahead = ahead
+            s.talk.larger = larger
+            if music is .Some(m) { s.talk.music = .Some(m.clone()) }
+            if now is .Some(p) { if p.uri == s.lead() { heed_part(mut s, p, mut cmds) } }
+        }
+        .Front(d) => {
+            s.talk.desk = d.clone()
+            rank(mut s)
+            for p in d.going { seek_one(mut s, p.art, SMALL) }
+            if d.woke is .Some(p) { seek_one(mut s, p.art, SMALL) }
+            for x in d.shows { seek_one(mut s, x.art, SMALL) }
+            for x in d.books { seek_one(mut s, x.art, MIDDLE) }
+            if s.talk.room is .Inbox { art_for(mut s, d.inbox) }
+        }
+        .Page { series, parts, pace } => {
+            let p = if s.talk.page is .Some(g) { g.clone() } else { return }
+            if p.series.uri != series.uri { return }
+            // What Spotify just said of it, and what's known here.
+            let all = series.clone()
+            if all.title.is_empty() { all.title = p.series.title }
+            if all.about.is_empty() { all.about = p.series.about }
+            if all.art.is_empty() { all.art = p.series.art }
+            if all.by.is_empty() { all.by = p.series.by }
+            all.total = std.num.max(all.total, p.series.total)
+            seek_one(mut s, all.art, MIDDLE)
+            p.series = all.clone()
+            p.parts = parts.clone()
+            p.pace = pace
+            p.loading = parts.is_empty()
+            p.arrange()
+            art_for(mut s, p.rows)
+            s.talk.page = .Some(p)
+            fetch_parts(mut s, all, 0)
+        }
+        .Chapters(uri, parts) => {
+            let p = if s.talk.now is .Some(n) { n.clone() } else { return }
+            if p.of != uri { return }
+            if parts.is_empty() { let b = series_like(s, p.of, p.series, p.art, true); fetch_parts(mut s, b, 0); return }
+            s.talk.chapters = in_order(parts)
+        }
+        .Part(p) => heed_part(mut s, p, mut cmds)
+        .Marks(_, all) => { s.talk.marks = all.clone(); for m in all { seek_one(mut s, m.part.art, SMALL) } }
+        .Marked(m) => marked(mut s, m, mut cmds)
+        .Spots(uri, all) => if s.talk.about is .Some(p) { if p.uri == uri { s.talk.spots = all.clone() } }
+        .Next(uri, p) => if s.talk.now is .Some(n) { if n.uri == uri { s.talk.next = p.clone() } }
+        .Due(all) => {
+            for x in all { ask(mut s, .Parts(x.clone(), 0, true), strum.wire.episodes(tail(x.uri), 0, 10)) }
+            // A few at a time, so that the radio is soon asleep again.
+            cmds.after(std.time.millis(if all.is_empty() { 3_600_000 } else { 15_000 }), .Do(.Check))
+        }
+        .Fill(all) => fill_queue(mut s, all, mut cmds)
+        .Fit(minutes, all) => if minutes == s.talk.fit_for { s.talk.fit = fitting(all, minutes, s.rate); let l = copy_parts(s.talk.fit); art_for(mut s, l); if l.is_empty() { s.say("Nothing fits that well", mut cmds) } }
+        .Found(no, series, parts) => {
+            if no != s.query_no || s.query.trim().is_empty() { return }
+            s.talk.near_series = series.clone()
+            s.talk.near = parts.clone()
+            for x in series { seek_one(mut s, x.art, SMALL) }
+            art_for(mut s, parts)
+            keep_apart(mut s)
+        }
+        .Stats(x) => { s.talk.stats = x.clone(); for b in x.finished { seek_one(mut s, b.art, SMALL) } }
+        .Word(t) => s.say(t, mut cmds)
+    }
+}
+/// More about a part that's on, or on show.
+priv fn heed_part(mut s: State, p: Part, mut cmds: ui.Cmds<Msg>) {
+    if s.talk.now is .Some(n) { if n.uri == p.uri {
+        let q = p.clone()
+        if q.notes.is_empty() { q.notes = n.notes.clone() }
+        if q.of.is_empty() { q.of = n.of.clone() }
+        if q.ms == 0 { q.ms = n.ms }
+        if q.art.is_empty() { q.art = n.art.clone() }
+        s.talk.stops = stops_in(q.notes, q.ms)
+        s.talk.rules = series_like(s, q.of, "", "", q.book).rules
+        if q.book && s.talk.chapters.is_empty() && !q.of.is_empty() { pen(mut s, .Chapters(q.of.clone())) }
+        // Just opened: this is where it was left, to the second.
+        if !s.playing && !s.starting && !s.loaded && q.at > 0 && !s.talk.ended { s.base_ms = q.at; s.at_ns = s.now_ns; s.talk.last_ms = q.at; s.talk.paused = q.heard }
+        if s.song is .Some(g) { if g.uri == q.uri && (g.ms == 0 || g.art.is_empty() || g.artist.is_empty()) { s.song = .Some(song_for(q)); seek_one(mut s, q.art, LARGE) } }
+        s.talk.now = .Some(q)
+    } }
+    let q = p.clone()
+    patch_part(mut s, p.uri) { mut x => if !q.notes.is_empty() { x.notes = q.notes.clone() }; if x.of.is_empty() { x.of = q.of.clone() }; if x.ms == 0 { x.ms = q.ms } }
+}
+/// What's found here first isn't shown a second time; what's followed comes before what isn't.
+fn keep_apart(mut s: State) {
+    let parts: Vec<Part> = []
+    for x in s.talk.found { let twice = false; for y in s.talk.near { if x.uri == y.uri { twice = true } }; if !twice { parts.push(x.clone()) } }
+    s.talk.found = parts
+    for shows in [true, false] {
+        let old = if shows { std.mem.take(mut s.talk.found_shows) } else { std.mem.take(mut s.talk.found_books) }
+        let (first, rest): (Vec<Series>, Vec<Series>) = ([], [])
+        for x in old {
+            let twice = false
+            for y in s.talk.near_series { if x.uri == y.uri { twice = true } }
+            if twice { continue }
+            let y = series_like(s, x.uri, "", "", x.book)
+            if y.followed { let z = x.clone(); z.followed = true; first.push(z) } else { rest.push(x.clone()) }
+        }
+        for x in rest { first.push(x.clone()) }
+        if shows { s.talk.found_shows = first } else { s.talk.found_books = first }
+    }
+}
+
+// --- What Spotify says ---
+
+priv fn first_of(a: Option<str>, b: Option<str>) -> str { if a is .Some(x) { if !x.is_empty() { return x.clone() } }; if b is .Some(x) { return x.clone() }; "" }
+priv fn people(l: Option<Vec<strum.wire.Person>>) -> str {
+    let out = ""
+    if l is .Some(all) { for p in all { let n = some(p.name); if !n.is_empty() { out = if out.is_empty() { n } else { "${out}, ${n}" } } } }
+    out
+}
+pub fn series_from(x: strum.wire.Series, book: bool) -> Option<Series> {
+    let uri = some(x.uri)
+    if uri.is_empty() { return .None }
+    // A book goes by its podcast address, which is the one its chapters and Soloist use.
+    if book { uri = "spotify:show:${tail(uri)}" }
+    let by = if book { people(x.authors) } else { some(x.publisher) }
+    .Some(Series { uri, id: some(x.id), title: some(x.name), by, narrator: people(x.narrators), art: picture(x.images), about: first_of(x.html_description, x.description), book, total: (if book { x.total_chapters } else { x.total_episodes }) ?? 0 })
+}
+pub fn part_from(x: strum.wire.Part, of: Series) -> Option<Part> {
+    let uri = some(x.uri)
+    if uri.is_empty() { return .None }
+    let from = of.clone()
+    if x.show is .Some(w) { if move series_from(w, false) is .Some(y) { from = y } }
+    if x.audiobook is .Some(w) { if move series_from(w, true) is .Some(y) { from = y } }
+    let art = picture(x.images)
+    let p = Part { uri, id: some(x.id), title: some(x.name), of: from.uri.clone(), series: from.title.clone(), art: if art.is_empty() { from.art.clone() } else { art }, ms: x.duration_ms ?? 0, day: day_of(some(x.release_date)), no: x.chapter_number ?? 0, book: from.book, locked: !(x.is_playable ?? true), notes: first_of(x.html_description, x.description) }
+    if x.resume_point is .Some(r) { p.their_ms = r.resume_position_ms ?? 0; p.their_done = r.fully_played ?? false }
+    .Some(p)
+}
+/// A part never touched here takes on the place it has elsewhere. It then counts as heard a day ago, since Spotify doesn't say when.
+pub fn adopt(mut p: Part, now: i64) {
+    if p.heard != 0 || p.at != 0 || p.done { return }
+    if p.their_done { p.done = true; p.heard = now - 86_400_000 }
+    else if p.their_ms > 20_000 { p.at = p.their_ms; p.heard = now - 86_400_000 }
+}
+fn parts_landed(mut s: State, of: Series, from: u64, check: bool, body: str, mut cmds: ui.Cmds<Msg>) fails { std.json.Bad } {
+    let page = std.json.decode<strum.wire.Parts>(body)?
+    let parts: Vec<Part> = []
+    let seen = false
+    for x in page.items { if x is .Some(y) { if y.resume_point is .Some(_) { seen = true }; if move part_from(y, of) is .Some(p) { parts.push(move p) } } }
+    if page.items.len() > 0 { s.talk.blind = !seen }
+    let total = page.total ?? parts.len()
+    let whole = of.clone()
+    whole.total = total
+    pen(mut s, .Parts { series: whole.clone(), parts: parts.clone(), checked: from == 0 })
+    if check { return }
+    let now = s.wall()
+    for i in 0..parts.len() { adopt(mut parts[i], now) }
+    let more = page.items.len() == 50
+    let got = from + 50
+    let wanted = false
+    if s.talk.page is .Some(p) { if p.series.uri == of.uri {
+        let q = p.clone()
+        let had = q.parts.len()
+        let _ = merge(mut q.parts, parts)
+        q.series.total = total
+        q.loading = false
+        if q.parts.is_empty() { q.note = if of.book { "Spotify shows no chapters of this one here." } else { "No episodes yet." } }
+        q.arrange()
+        wanted = q.parts.len() < total
+        // Most of it is known from the last time; go on where that ends.
+        if from == 0 && had > 50 { got = std.num.max(50, q.parts.len() / 50 * 50) }
+        if from == 0 { art_for(mut s, q.rows) }
+        s.talk.page = .Some(q)
+    } }
+    if s.talk.now is .Some(n) { if of.book && n.of == of.uri {
+        let all = copy_parts(s.talk.chapters)
+        let _ = merge(mut all, parts)
+        wanted = wanted || all.len() < total
+        s.talk.chapters = in_order(all)
+    } }
+    if more && wanted && got < 5000 { fetch_parts(mut s, whole, got) }
+}
+fn part_landed(mut s: State, uri: str, body: str, mut cmds: ui.Cmds<Msg>) fails { std.json.Bad } {
+    let old = known_part(s, uri) ?? if s.talk.now is .Some(n) { n.clone() } else { Part {} }
+    let of = series_like(s, old.of, old.series, old.art, old.book)
+    let raw = std.json.decode<strum.wire.Part>(body)?
+    let .Some(p) = part_from(raw, of) else { return }
+    if p.uri != uri { return }
+    if raw.resume_point is .None { s.talk.blind = true }
+    if p.no == 0 { p.no = old.no }
+    if !p.of.is_empty() { let x = series_like(s, p.of, p.series, p.art, p.book); pen(mut s, .Parts { series: x, parts: [p.clone()], checked: false }) }
+    let on = if s.talk.now is .Some(n) { n.uri == uri } else { false }
+    let q = p.clone()
+    q.at = old.at; q.done = old.done; q.heard = old.heard
+    heed_part(mut s, q, mut cmds)
+    // Further along on another device: the offer to go there.
+    let here = s.position()
+    if on && !p.their_done && !s.talk.ended && p.their_ms > here + 60_000 && !heard_out(p.their_ms, p.ms, p.book) && s.talk.offered != "${uri} ${p.their_ms}" {
+        s.talk.offered = "${uri} ${p.their_ms}"
+        offer(mut s, "Elsewhere you got to ${clock(p.their_ms)}", .Jump(uri.clone(), p.their_ms), mut cmds)
+    }
+}
+fn series_landed(mut s: State, book: bool, from: u64, body: str) fails { std.json.Bad } {
+    let all: Vec<Series> = if book { std.mem.take(mut s.talk.coming_books) } else { std.mem.take(mut s.talk.coming) }
+    if from == 0 { all = [] }
+    let n = 0u64
+    if book { for x in std.json.decode<strum.wire.AllSeries>(body)?.items { n += 1; if x is .Some(y) { if move series_from(y, true) is .Some(z) { z.followed = true; all.push(move z) } } } }
+    else { for x in std.json.decode<strum.wire.SavedShows>(body)?.items { n += 1; if x.show is .Some(y) { if move series_from(y, false) is .Some(z) { z.followed = true; all.push(move z) } } } }
+    if n == 50 && from < 1950 {
+        if book { s.talk.coming_books = all; ask(mut s, .Books(from + 50), strum.wire.books(from + 50)) } else { s.talk.coming = all; ask(mut s, .Shows(from + 50), strum.wire.shows(from + 50)) }
+        return
+    }
+    if !s.mine.on { if book { s.talk.desk.books = all } else { s.talk.desk.shows = all; rank(mut s) }; return }
+    pen(mut s, .Followed(all, book))
+    if !book && !s.talk.checking { s.orders.push(.Note(.Say(.Due(s.mine.saver)))); s.talk.checking = true }
+}
+fn talk_found(mut s: State, r: strum.wire.Search) {
+    s.talk.found = []
+    s.talk.found_shows = []
+    s.talk.found_books = []
+    if r.shows is .Some(l) { for x in l.items { if x is .Some(y) { if move series_from(y, false) is .Some(z) { s.talk.found_shows.push(move z) } } } }
+    if r.audiobooks is .Some(l) { for x in l.items { if x is .Some(y) { if move series_from(y, true) is .Some(z) { s.talk.found_books.push(move z) } } } }
+    if r.episodes is .Some(l) { for x in l.items { if x is .Some(y) { if move part_from(y, Series {}) is .Some(z) { s.talk.found.push(move z) } } } }
+    keep_apart(mut s)
+    for l in [Which.FoundShows, .FoundBooks] { let some_art: Vec<str> = []; for i in 0..s.series(l).len() { some_art.push(s.series(l)[i].art.clone()) }; for a in some_art { seek_one(mut s, a, SMALL) } }
+    let l = copy_parts(s.talk.found)
+    art_for(mut s, l)
+}

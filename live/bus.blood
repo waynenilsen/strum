@@ -1,0 +1,333 @@
+/// D-Bus, written from its specification: just enough to answer the desktop's media keys, lock
+/// screens and headphone buttons (MPRIS), and to hear Bluetooth say that a headset is gone.
+namespace strum.live
+
+/// What the desktop is told about the player.
+@derive(Eq) pub struct Face { pub uri: str = "", pub title: str = "", pub artist: str = "", pub album: str = "", pub art: str = "", pub ms: u64 = 0, pub playing: bool = false, pub rate: f64 = 1.0, pub at: u64 = 0, pub since: u64 = 0 }
+fn Face.now(f: Face, wall: u64) -> u64 { if f.playing && wall > f.since { f.at + ((wall - f.since).to_f64() * f.rate).to_u64() } else { f.at } }
+
+// --- The wire format ---
+
+struct Writer { out: Vec<u8> = [] }
+fn Writer.pad(mut p: Writer, to: u64) { while p.out.len() % to != 0 { p.out.push(0u8) } }
+fn Writer.u32(mut p: Writer, v: u64) { p.pad(4); for i in 0..4u64 { p.out.push(((v >> (8 * i)) & 255).to_u8()) } }
+fn Writer.u64(mut p: Writer, v: u64) { p.pad(8); for i in 0..8u64 { p.out.push(((v >> (8 * i)) & 255).to_u8()) } }
+fn Writer.str(mut p: Writer, s: str) { p.u32(s.len()); p.out.push_bytes(s); p.out.push(0u8) }
+fn Writer.sig(mut p: Writer, s: str) { p.out.push(s.len().to_u8()); p.out.push_bytes(s); p.out.push(0u8) }
+/// Starts an array; `close` is given what this gives back.
+fn Writer.open(mut p: Writer, align: u64) -> (u64, u64) { p.u32(0); let at = p.out.len() - 4; p.pad(align); (at, p.out.len()) }
+fn Writer.close(mut p: Writer, from: (u64, u64)) { let (at, start) = from; let n = p.out.len() - start; for i in 0..4u64 { p.out[at + i] = ((n >> (8 * i)) & 255).to_u8() } }
+
+/// A value of the few kinds MPRIS needs.
+enum Val { S(str), O(str), B(bool), X(u64), D(f64), List(Vec<str>), Info(Face) }
+fn Writer.val(mut p: Writer, v: Val) {
+    match v {
+        .S(s) => { p.sig("s"); p.str(s) }
+        .O(s) => { p.sig("o"); p.str(s) }
+        .B(b) => { p.sig("b"); p.u32(if b { 1 } else { 0 }) }
+        .X(n) => { p.sig("x"); p.u64(n) }
+        .D(f) => { p.sig("d"); p.u64(f.to_bits()) }
+        .List(l) => { p.sig("as"); let a = p.open(4); for s in l { p.str(s) }; p.close(a) }
+        .Info(f) => {
+            p.sig("a{sv}")
+            let l: Vec<(str, Val)> = [("mpris:trackid", .O(track_path(f.uri)))]
+            if !f.uri.is_empty() {
+                l.push(("mpris:length", .X(f.ms * 1000)))
+                l.push(("xesam:title", .S(f.title.clone())))
+                l.push(("xesam:album", .S(f.album.clone())))
+                l.push(("xesam:artist", .List([f.artist.clone()])))
+                if f.art.starts_with("http") { l.push(("mpris:artUrl", .S(f.art.clone()))) }
+            }
+            p.dict(l)
+        }
+    }
+}
+fn Writer.dict(mut p: Writer, l: Vec<(str, Val)>) { let a = p.open(8); for (k, v) in l { p.pad(8); p.str(k); p.val(v) }; p.close(a) }
+priv fn track_path(uri: str) -> str {
+    if uri.is_empty() { return "/org/mpris/MediaPlayer2/TrackList/NoTrack" }
+    let parts = uri.split(":")
+    "/com/strum/${parts[parts.len() - 1]}"
+}
+
+struct Reader { b: Vec<u8>, at: u64 = 0 }
+fn Reader.pad(mut u: Reader, to: u64) { while u.at % to != 0 { u.at += 1 } }
+fn Reader.byte(mut u: Reader) -> u64 { u.at += 1; if u.at <= u.b.len() { u.b[u.at - 1].to_u64() } else { 0 } }
+fn Reader.num(mut u: Reader, n: u64) -> u64 { u.pad(n); let v = 0u64; for i in 0..n { v = v | (u.byte() << (8 * i)) }; v }
+fn Reader.bytes(mut u: Reader, n: u64) -> str {
+    if n > u.b.len() || u.at + n > u.b.len() { u.at = u.b.len(); return "" }
+    let s = std.text.from_utf8_lossy(u.b[u.at..u.at + n])
+    u.at += n + 1
+    s
+}
+fn Reader.str(mut u: Reader) -> str { let n = u.num(4); u.bytes(n) }
+fn Reader.sig(mut u: Reader) -> str { let n = u.byte(); u.bytes(n) }
+
+const CALL: u64 = 1
+const ANSWER: u64 = 2
+const REFUSAL: u64 = 3
+const SIGNAL: u64 = 4
+struct Mail { kind: u64 = 1, quiet: bool = false, serial: u64 = 0, to_serial: u64 = 0, path: str = "", face: str = "", member: str = "", from: str = "", to: str = "", wrong: str = "", sig: str = "", body: Vec<u8> = [] }
+
+fn Mail.bytes(m: Mail) -> Vec<u8> {
+    let p = Writer { out: ['l', m.kind.to_u8(), if m.kind == CALL { 0u8 } else { 1u8 }, 1u8] }
+    p.u32(m.body.len())
+    p.u32(m.serial)
+    let a = p.open(8)
+    for (code, kind, text) in [(1u8, "o", m.path.clone()), (2u8, "s", m.face.clone()), (3u8, "s", m.member.clone()), (4u8, "s", m.wrong.clone()), (6u8, "s", m.to.clone())] {
+        if text.is_empty() { continue }
+        p.pad(8); p.out.push(code); p.sig(kind); p.str(text)
+    }
+    if m.to_serial > 0 { p.pad(8); p.out.push(5u8); p.sig("u"); p.u32(m.to_serial) }
+    if !m.sig.is_empty() { p.pad(8); p.out.push(8u8); p.sig("g"); p.sig(m.sig) }
+    p.close(a)
+    p.pad(8)
+    p.out.push_bytes(m.body)
+    p.out
+}
+/// The next whole message out of what has come, or none yet. An Err is a line that makes no sense.
+fn next_mail(mut got: std.bytes.Bytes) -> std.Result<Option<Mail>, str> {
+    let b = got.view_of()
+    if b.len < 16 { return .Ok(.None) }
+    if b[0] != 'l' { return .Err("byte order") }
+    let u = Reader { b: b[0..16].to_vec(), at: 4 }
+    let (body, serial, fields) = (u.num(4), u.num(4), u.num(4))
+    let head = (16 + fields + 7) / 8 * 8
+    if fields > 65536 || body > 4194304 { return .Err("size") }
+    if b.len < head + body { return .Ok(.None) }
+    let m = Mail { kind: b[1].to_u64(), quiet: b[2] & 1u8 != 0u8, serial, body: b[head..head + body].to_vec() }
+    let f = Reader { b: b[0..16 + fields].to_vec(), at: 16 }
+    while f.at < f.b.len() {
+        f.pad(8)
+        if f.at >= f.b.len() { break }
+        let code = f.byte()
+        let kind = f.sig()
+        match kind {
+            "s" | "o" => { let t = f.str(); match code { 1 => m.path = t, 2 => m.face = t, 3 => m.member = t, 4 => m.wrong = t, 6 => m.to = t, 7 => m.from = t, _ => {} } }
+            "u" => { let n = f.num(4); if code == 5 { m.to_serial = n } }
+            "g" => { let t = f.sig(); if code == 8 { m.sig = t } }
+            _ => return .Err("header")
+        }
+    }
+    got.consume(head + body)
+    .Ok(.Some(m))
+}
+
+// --- The player on the bus ---
+
+const ROOT: str = "org.mpris.MediaPlayer2"
+const PLAYER: str = "org.mpris.MediaPlayer2.Player"
+const PROPS: str = "org.freedesktop.DBus.Properties"
+const HOUSE: str = "/org/mpris/MediaPlayer2"
+
+fn facts(face: str, f: Face, wall: u64) -> Vec<(str, Val)> {
+    match face {
+        "org.mpris.MediaPlayer2" => [("CanQuit", .B(false)), ("CanRaise", .B(true)), ("HasTrackList", .B(false)), ("Identity", .S("Strum")), ("DesktopEntry", .S("strum")), ("SupportedUriSchemes", .List([])), ("SupportedMimeTypes", .List([]))]
+        "org.mpris.MediaPlayer2.Player" => {
+            let on = !f.uri.is_empty()
+            [("PlaybackStatus", .S(if !on { "Stopped" } else if f.playing { "Playing" } else { "Paused" })), ("Rate", .D(f.rate)), ("MinimumRate", .D(f.rate)), ("MaximumRate", .D(f.rate)), ("Metadata", .Info(f.clone())), ("Volume", .D(1.0)), ("Position", .X(f.now(wall) * 1000))
+                ("CanGoNext", .B(on)), ("CanGoPrevious", .B(on)), ("CanPlay", .B(on)), ("CanPause", .B(on)), ("CanSeek", .B(on)), ("CanControl", .B(true))]
+        }
+        _ => []
+    }
+}
+const SHAPE: str = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">
+<node><interface name=\"org.mpris.MediaPlayer2\"><method name=\"Raise\"/><method name=\"Quit\"/><property name=\"Identity\" type=\"s\" access=\"read\"/><property name=\"CanRaise\" type=\"b\" access=\"read\"/><property name=\"CanQuit\" type=\"b\" access=\"read\"/><property name=\"HasTrackList\" type=\"b\" access=\"read\"/><property name=\"DesktopEntry\" type=\"s\" access=\"read\"/><property name=\"SupportedUriSchemes\" type=\"as\" access=\"read\"/><property name=\"SupportedMimeTypes\" type=\"as\" access=\"read\"/></interface>
+<interface name=\"org.mpris.MediaPlayer2.Player\"><method name=\"Next\"/><method name=\"Previous\"/><method name=\"Pause\"/><method name=\"PlayPause\"/><method name=\"Stop\"/><method name=\"Play\"/><method name=\"Seek\"><arg name=\"Offset\" type=\"x\" direction=\"in\"/></method><method name=\"SetPosition\"><arg name=\"TrackId\" type=\"o\" direction=\"in\"/><arg name=\"Position\" type=\"x\" direction=\"in\"/></method><signal name=\"Seeked\"><arg name=\"Position\" type=\"x\"/></signal>
+<property name=\"PlaybackStatus\" type=\"s\" access=\"read\"/><property name=\"Rate\" type=\"d\" access=\"read\"/><property name=\"MinimumRate\" type=\"d\" access=\"read\"/><property name=\"MaximumRate\" type=\"d\" access=\"read\"/><property name=\"Metadata\" type=\"a{sv}\" access=\"read\"/><property name=\"Volume\" type=\"d\" access=\"read\"/><property name=\"Position\" type=\"x\" access=\"read\"/><property name=\"CanGoNext\" type=\"b\" access=\"read\"/><property name=\"CanGoPrevious\" type=\"b\" access=\"read\"/><property name=\"CanPlay\" type=\"b\" access=\"read\"/><property name=\"CanPause\" type=\"b\" access=\"read\"/><property name=\"CanSeek\" type=\"b\" access=\"read\"/><property name=\"CanControl\" type=\"b\" access=\"read\"/></interface>
+<interface name=\"org.freedesktop.DBus.Properties\"><method name=\"Get\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"out\"/></method><method name=\"GetAll\"><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method><method name=\"Set\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"in\"/></method><signal name=\"PropertiesChanged\"><arg type=\"s\"/><arg type=\"a{sv}\"/><arg type=\"as\"/></signal></interface></node>"
+
+priv fn back(m: Mail, sig: str, move body: Vec<u8>) -> Mail { Mail { kind: ANSWER, to_serial: m.serial, to: m.from.clone(), sig: sig.clone(), body: move body } }
+priv fn no(m: Mail, wrong: str) -> Mail { let p = Writer {}; p.str("Strum doesn’t do ${m.member}"); Mail { kind: REFUSAL, to_serial: m.serial, to: m.from.clone(), wrong: "org.freedesktop.DBus.Error.${wrong}", sig: "s", body: p.out } }
+
+/// Answers a call, and says what it asks of the player.
+fn on_call(m: Mail, f: Face, wall: u64) -> (Mail, Option<strum.Remote>) {
+    let u = Reader { b: m.body.clone() }
+    let p = Writer {}
+    if m.face == "org.freedesktop.DBus.Peer" && m.member == "Ping" { return (back(m, "", []), .None) }
+    if m.member == "Introspect" {
+        p.str(if m.path == HOUSE { SHAPE } else if m.path == "/" { "<node><node name=\"org/mpris/MediaPlayer2\"/></node>" } else { "<node/>" })
+        return (back(m, "s", p.out), .None)
+    }
+    if m.path != HOUSE { return (no(m, "UnknownObject"), .None) }
+    if m.face == PROPS {
+        let of = u.str()
+        let all = facts(of, f, wall)
+        match m.member {
+            "GetAll" => { p.dict(all); return (back(m, "a{sv}", p.out), .None) }
+            "Get" => { let name = u.str(); for (k, v) in all { if k == name { p.val(v); return (back(m, "v", p.out), .None) } }; return (no(m, "UnknownProperty"), .None) }
+            _ => return (no(m, "PropertyReadOnly"), .None)
+        }
+    }
+    let what: Option<strum.Remote> = match m.member {
+        "PlayPause" => .Some(.Toggle)
+        "Play" => .Some(.Play)
+        "Pause" => .Some(.Pause)
+        "Stop" => .Some(.Stop)
+        "Next" => .Some(.Next)
+        "Previous" => .Some(.Previous)
+        "Raise" => .Some(.Raise)
+        "Seek" => {
+            // Two's complement: the upper half is the way back.
+            let raw = u.num(8)
+            let ms = (if raw >> 63 == 1 { ~raw + 1 } else { raw }) / 1000
+            .Some(.By(if raw >> 63 == 1 { 0 - ms.to_i64() } else { ms.to_i64() }))
+        }
+        "SetPosition" => { let of = u.str(); let us = u.num(8); if of == track_path(f.uri) && us / 1000 <= f.ms { .Some(.To(us / 1000)) } else { return (back(m, "", []), .None) } }
+        _ => return (no(m, "UnknownMethod"), .None)
+    }
+    (back(m, "", []), what)
+}
+/// What to announce when the player goes from one state to another.
+fn changes(old: Face, new: Face, wall: u64) -> Vec<Mail> {
+    let out: Vec<Mail> = []
+    let same = old.uri == new.uri && old.title == new.title && old.art == new.art && old.ms == new.ms
+    if !same || old.playing != new.playing || old.rate != new.rate {
+        let p = Writer {}
+        p.str(PLAYER)
+        let l: Vec<(str, Val)> = []
+        for (k, v) in facts(PLAYER, new, wall) { if k == "PlaybackStatus" || k == "Rate" || (!same && k == "Metadata") || (old.uri.is_empty() != new.uri.is_empty() && k.starts_with("Can")) { l.push((k.clone(), v.clone())) } }
+        p.dict(l)
+        let a = p.open(4)
+        p.close(a)
+        out.push(Mail { kind: SIGNAL, path: HOUSE, face: PROPS, member: "PropertiesChanged", sig: "sa{sv}as", body: p.out })
+    }
+    let (a, b) = (old.now(wall), new.now(wall))
+    if same && (if a > b { a - b } else { b - a }) > 1500 { let p = Writer {}; p.u64(b * 1000); out.push(Mail { kind: SIGNAL, path: HOUSE, face: PLAYER, member: "Seeked", sig: "x", body: p.out }) }
+    out
+}
+/// Whether this is BlueZ taking down a headset's or a speaker's sound.
+fn is_unplugged(m: Mail) -> bool {
+    if m.kind != SIGNAL || m.member != "InterfacesRemoved" || m.sig != "oas" { return false }
+    let u = Reader { b: m.body.clone() }
+    let _ = u.str()
+    let end = u.num(4) + u.at
+    while u.at < end && u.at < u.b.len() { if u.str() == "org.bluez.MediaTransport1" { return true } }
+    false
+}
+
+// --- Being on it ---
+
+/// `unix:path=/run/user/1000/bus,guid=…` to its path; empty for kinds this doesn't do.
+fn bus_path(address: str) -> str {
+    for one in address.split(";") { for x in one.replace("unix:", "").split(",") { if x.starts_with("path=") { return x[5..x.len()].clone() } } }
+    ""
+}
+/// How the greeting goes: who one is, in the hex of decimal digits.
+fn greeting(uid: str) -> str { let h = ""; for i in 0..uid.len() { h = "${h}3${uid[i..i + 1]}" }; "\0AUTH EXTERNAL ${h}\r\nBEGIN\r\n" }
+priv fn my_uid() -> str needs { std.sys.Fs } {
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/status") ?? Vec.new<u8>()).split("\n") { if line.starts_with("Uid:") { let p = line.split("\t"); if p.len() > 1 { return p[1].clone() } } }
+    "0"
+}
+
+linear struct Wire { fd: std.os.Fd, got: std.bytes.Bytes, open: bool, serial: u64, system: bool }
+priv fn Wire.send(mut w: Wire, move m: Mail) needs { std.sys.Net } fails { std.sys.IoError } { w.serial += 1; m.serial = w.serial; std.sys.Net.send(w.fd, m.bytes())? }
+priv fn ask_bus(mut w: Wire, member: str, sig: str, move body: Vec<u8>) needs { std.sys.Net } fails { std.sys.IoError } {
+    w.send(Mail { kind: CALL, path: "/org/freedesktop/DBus", face: "org.freedesktop.DBus", member: member.clone(), to: "org.freedesktop.DBus", sig: sig.clone(), body: move body })?
+}
+priv fn Wire.begin(path: str, uid: str, system: bool) -> Wire needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let w = Wire { fd: std.sys.Unix.connect(path)?, got: std.bytes.Bytes.new(), open: false, serial: 0, system }
+    errdefer w.hang_up()
+    std.sys.Net.send(w.fd, greeting(uid))?
+    ask_bus(mut w, "Hello", "", [])?
+    let p = Writer {}
+    if system {
+        p.str("type='signal',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'")
+        ask_bus(mut w, "AddMatch", "s", p.out)?
+    } else {
+        p.str("org.mpris.MediaPlayer2.strum")
+        // Not to wait in line for the name: there's only one Strum.
+        p.u32(4)
+        ask_bus(mut w, "RequestName", "su", p.out)?
+    }
+    move w
+}
+priv fn Wire.hang_up(move w: Wire) needs { std.sys.Net } { let Wire { fd, .. } = move w; std.sys.Net.close(move fd) ?? () }
+
+/// Notes what the player is doing, for the thread below to tell the desktop.
+pub fn Live.show_face(l: Live, s: strum.State) needs { std.sys.Clock, std.sys.Net } {
+    let f = Face { playing: s.playing && !s.waiting, rate: s.rate, at: s.position(), since: wall_ms() }
+    if s.song is .Some(x) { if s.gate is .Open { f.uri = x.uri.clone(); f.title = x.title.clone(); f.artist = x.artist.clone(); f.album = x.album.clone(); f.art = x.art.clone(); f.ms = x.ms } }
+    if f.uri.is_empty() { f.playing = false }
+    let new = l.desk.with { mut d =>
+        let now = f.since
+        let far = d.face.now(now)
+        let near = (if far > f.at { far - f.at } else { f.at - far }) < 1500
+        if near && d.face.uri == f.uri && d.face.title == f.title && d.face.art == f.art && d.face.ms == f.ms && d.face.playing == f.playing && d.face.rate == f.rate { return false }
+        d.face = f.clone()
+        true
+    }
+    if new { l.bus.ring() }
+}
+
+/// The thread on the buses. Without them, on a bare compositor say, it only sleeps.
+pub fn Live.ride(l: Live) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    let uid = my_uid()
+    let lines = Vec.new_linear<Wire>()
+    defer lines.drain_with { move w => w.hang_up() }
+    let told = Face {}
+    let next_try = 0u64
+    while !(l.desk.with { mut d => d.quit }) {
+        l.bus.hush()
+        let now = wall_ms()
+        if now >= next_try {
+            for system in [false, true] {
+                let have = false
+                for i in 0..lines.len() { if lines[i].system == system { have = true } }
+                let path = if system { l.system_bus } else { l.session_bus }
+                if have || path.is_empty() { continue }
+                try { lines.push(Wire.begin(path, uid, system)?); if !system { told = Face {} } } catch { std.sys.IoError { .. } => {} }
+            }
+            next_try = now + 60000
+        }
+        let face = l.desk.with { mut d => d.face.clone() }
+        let bad: Option<u64> = .None
+        for i in 0..lines.len() {
+            try {
+                while std.sys.Net.readable(lines[i].fd)? > 0 { let some = std.bytes.Bytes.new(); let _ = std.sys.Net.recv_upto(lines[i].fd, mut some, 65536)?; lines[i].got.push_bytes(some.view_of()) }
+                if !lines[i].open {
+                    // "OK 1234deadbeef" and then messages.
+                    let all = std.text.from_utf8_lossy(lines[i].got.view_of())
+                    let end = all.split("\r\n")[0].len()
+                    if end + 2 > lines[i].got.len() { continue }
+                    if !all.starts_with("OK ") { bad = .Some(i); break }
+                    lines[i].got.consume(end + 2)
+                    lines[i].open = true
+                }
+                loop {
+                    match next_mail(mut lines[i].got) {
+                        .Err { .. } => { bad = .Some(i); break }
+                        .Ok { value } => {
+                            let .Some(m) = value else { break }
+                            if lines[i].system { if is_unplugged(m) { l.tell(.Unplugged) } }
+                            else if m.kind == CALL {
+                                let (answer, what) = on_call(m, face, wall_ms())
+                                if what is .Some(r) { l.tell(.Remote(r)) }
+                                if !m.quiet { lines[i].send(answer)? }
+                            }
+                        }
+                    }
+                }
+                if !lines[i].system { for x in changes(told, face, wall_ms()) { lines[i].send(x.clone())? }; told = face.clone() }
+            } catch { std.sys.IoError { .. } => { bad = .Some(i) } }
+            if bad is .Some(_) { break }
+        }
+        if bad is .Some(i) { drop_line(mut lines, i); continue }
+        try {
+            let p = std.sys.Poll.open()?
+            defer std.sys.Poll.close(mut p) ?? ()
+            std.sys.Poll.register(mut p, l.bus.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+            for i in 0..lines.len() { std.sys.Poll.register(mut p, lines[i].fd.borrow().raw_fd(), std.sys.Token { raw: 2 + i }, std.sys.Interest.of(.Readable))? }
+            let events: Vec<std.sys.PollEvent> = []
+            // With both lines up there's nothing to wake for but them.
+            let _ = std.sys.Poll.wait(mut p, mut events, if lines.len() < 2 { .Some(600_000_000_000u64) } else { .None })?
+            for e in events {
+                if e.token.raw < 2 { continue }
+                let i = e.token.raw - 2
+                // Ready and nothing there: the other end has gone.
+                if (std.sys.Net.readable(lines[i].fd) ?? 0) == 0 { bad = .Some(i) }
+            }
+        } catch { std.sys.IoError { .. } => nap(std.time.millis(1000)) }
+        if bad is .Some(i) { drop_line(mut lines, i) }
+    }
+}
+priv fn drop_line(mut lines: Vec<Wire>, i: u64) needs { std.sys.Net } { let w = lines.swap_remove(i) ?? { return }; w.hang_up() }

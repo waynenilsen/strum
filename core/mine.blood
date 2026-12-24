@@ -84,6 +84,8 @@ pub enum Note {
     Page(Card)
     About(Song)
     Stats(Span)
+    /// About podcasts and books.
+    Say(Say)
 }
 
 pub enum Told {
@@ -100,6 +102,7 @@ pub enum Told {
     Import(str)
     /// The diary can't be used, and why.
     Trouble(str)
+    Said(Said)
 }
 
 /// Lists Strum makes itself have addresses of this kind.
@@ -127,7 +130,9 @@ pub fn smart_card(uri: str) -> Card {
 @derive(Copy, Eq) pub enum Sort { Used, Own, Name }
 @derive(Copy, Eq) pub enum Sleep { Off, At(u64), Song }
 /// What the button beside a message does.
-pub enum Act { None, Undo(Moment), Never(Song), Unpin(Card) }
+pub enum Act { None, Undo(Moment), Never(Song), Unpin(Card)
+    /// Back to another place in a part, or on with another part; a word for a bookmark; more time before sleep; a timer for the night; and putting back what was cleared.
+    Jump(str, u64), Speak(Part), Write(Mark), MoreSleep, Bed, Unhide(str), Unclear(Vec<str>), Unqueue(Vec<Part>) }
 
 /// The song being listened to, and for how long so far.
 pub struct Tally {
@@ -145,6 +150,8 @@ pub struct Tally {
 pub struct Mine {
     /// There's a diary to write in.
     pub on: bool = false
+    /// It has said what was on last. Until then nothing else is put in its place.
+    pub begun: bool = false
     pub trouble: str = ""
     pub facts: Map<str, Fact> = Map.new()
     pub picks: Vec<Pick> = []

@@ -75,7 +75,8 @@ pub fn seed(mut db: Db) {
     }
     let theirs = id_for("playlist outsider Hidden Songs")
     db.put("playlist", theirs, std.json.encode(Playlist { id: theirs.clone(), name: "Hidden Songs", owner: "outsider", about: "Someone else's", tracks: ids.clone() }))
-    for user in ["demo", "free"] { db.put("shelf", user, std.json.encode(Shelf { songs: everything.clone(), albums: albums.clone(), recent: ids.clone() })) }
+    let (shows, books) = seed_speech(mut db)
+    for user in ["demo", "free"] { db.put("shelf", user, std.json.encode(Shelf { songs: everything.clone(), albums: albums.clone(), recent: ids.clone(), shows: shows.clone(), books: books.clone(), talks: [] })) }
     let kitchen = id_for("device kitchen")
     db.put("device", kitchen, std.json.encode(Device { id: kitchen.clone(), user: "demo", name: "Kitchen Speaker", kind: "Speaker", volume: 60 }))
 }

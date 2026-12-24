@@ -14,7 +14,7 @@ priv fn Diary.tell(mut d: Diary, note: strum.Note, ms: i64) -> Vec<strum.Told> n
     d.take(note, at(ms), mut out)?
     out
 }
-priv fn Diary.hear(mut d: Diary, n: u64, ms: u64, hop: bool, when: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+fn Diary.hear(mut d: Diary, n: u64, ms: u64, hop: bool, when: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = d.tell(.Heard { song: song(n), ms, hop, from: .None }, when)?
 }
 priv fn Diary.fact(mut d: Diary, n: u64, when: i64) -> strum.Fact needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -22,7 +22,7 @@ priv fn Diary.fact(mut d: Diary, n: u64, when: i64) -> strum.Fact needs { std.sy
 }
 priv fn Diary.first(mut d: Diary, ms: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } { if d.front(at(ms))? is .Front { picks, .. } { picks[0].card.title.clone() } else { "" } }
 priv fn titles(l: Vec<strum.Song>) -> str { let out = ""; for x in l { out = if out.is_empty() { x.title.clone() } else { "${out}, ${x.title}" } }; out }
-priv fn Diary.list(mut d: Diary, uri: str, when: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } { titles(d.inside(uri, at(when))?) }
+fn Diary.list(mut d: Diary, uri: str, when: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } { titles(d.inside(uri, at(when))?) }
 
 test "only half a minute or half a song counts as a play, and leaving early as a skip" { provide { std.sys.MemFs } {
     let d = Diary.in_memory()?
@@ -203,7 +203,7 @@ priv fn Diary.import_all(mut d: Diary, name: str, move bytes: Vec<u8>) -> str ne
     while d.bring(mut m, at(EVE))? {}
     m.word(true)
 }
-priv fn raw(s: str) -> Vec<u8> { let v: Vec<u8> = []; v.push_bytes(s); v }
+fn raw(s: str) -> Vec<u8> { let v: Vec<u8> = []; v.push_bytes(s); v }
 
 test "a history from Spotify comes in once, from a zip or a file" { provide { std.sys.MemFs } {
     let d = Diary.in_memory()?

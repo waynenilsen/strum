@@ -25,12 +25,28 @@ fn Live.write_down(l: Live, mut d: strum.diary.Diary, mut p: Pen, note: strum.No
     if p.broken { return }
     if note is .Import { p.import = l.find_history(mut p); return }
     if note is .Saver(on) { l.spare(on) }
+    if note is .Say(x) { if x is .Export(of) { l.hand_out(mut d, of); return } }
     let out: Vec<strum.Told> = []
     try { d.take(note, p.when(), mut out)? } catch { e => {
         p.broken = true
         out = [.Trouble(if e is .Full { "There’s no room left to remember what you play." } else { "Strum can’t remember what you play: its diary can’t be written." })]
     } }
     for x in out { l.tell(.Told(x.clone())) }
+}
+/// Puts the bookmarks where a browser would put a download, as plain text.
+priv fn Live.hand_out(l: Live, mut d: strum.diary.Diary, of: str) needs { std.sys.Fs, std.sys.Net } {
+    let (name, words) = try { d.export(of)? } catch { _ => ("", "") }
+    let said = "There are no bookmarks yet"
+    let raw: Vec<u8> = []
+    raw.push_bytes(words)
+    if !name.is_empty() {
+        said = "The bookmarks couldn’t be saved"
+        for dir in l.landings {
+            if !(std.sys.Fs.exists(dir) ?? false) { continue }
+            try { std.sys.Fs.write("${dir}/${name}", raw)?; said = "Saved in Downloads: ${name}"; break } catch { std.sys.IoError { .. } => {} }
+        }
+    }
+    l.tell(.Told(.Said(.Word(said))))
 }
 /// Some more of an import. False when there's none under way.
 fn Live.import_more(l: Live, mut d: strum.diary.Diary, mut p: Pen) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {

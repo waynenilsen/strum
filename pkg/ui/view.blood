@@ -23,6 +23,8 @@ namespace ui
 /// Phase 1's writer. Only this draw's declaration and message slots are published.
 pub struct View<Msg> {
     window: u64 = 1
+    /// How much larger than written text is set, for those who need it: 1.0 is as written.
+    pub larger: f32 = 1.0
     decl: ui.engine.Decl
     priv memo: ui.engine.MemoBook<Msg> = ui.engine.MemoBook<Msg> { entries: [] }
     priv simple_fields: ui.engine.SimpleFieldBook = ui.engine.SimpleFieldBook {}
@@ -2561,6 +2563,7 @@ pub fn View.style<Msg>(mut v: ui.View<Msg>, s: ui.Style) -> ui.StyleId {
         hover_opacity: match s.hover_opacity { .Some(a) => .Some(ui.clamp01(a)), .None => .None }
         pressed_opacity: match s.pressed_opacity { .Some(a) => .Some(ui.clamp01(a)), .None => .None }
         opacity_window: s.opacity_window.normalize()
+        font: if v.larger == 1.0 { s.font } else { ui.Font { size_pt: s.font.effective_pt() * v.larger, scale: s.font.effective_scale() * v.larger, ..s.font } }
         ..s
     }
     let slot = v.decl.intern_style(ui.engine.NO_SLOT, clean)

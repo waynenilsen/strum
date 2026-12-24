@@ -1,10 +1,10 @@
 /// Turns Spotify's answers into state. Status 0 stands for a request that never got an answer.
 namespace strum
 
-priv fn some(o: Option<str>) -> str { if o is .Some(x) { x.clone() } else { "" } }
+fn some(o: Option<str>) -> str { if o is .Some(x) { x.clone() } else { "" } }
 
 /// The smallest picture still sharp at card size, or else the first.
-priv fn picture(images: Option<Vec<strum.wire.Image>>) -> str {
+fn picture(images: Option<Vec<strum.wire.Image>>) -> str {
     let best = ""
     let best_w: u64 = 0
     if images is .Some(all) {
@@ -30,6 +30,7 @@ pub fn song_of(t: strum.wire.Track) -> Option<Song> {
     if uri.is_empty() || uri.starts_with("spotify:local:") { return .None }
     let s = Song { uri, title: some(t.name), artist: names(t.artists), ms: if t.duration_ms is .Some(ms) { ms } else { 0 } }
     if t.album is .Some(al) { s.album = some(al.name); s.art = picture(al.images) }
+    if t.show is .Some(w) { s.album = some(w.name); s.artist = s.album.clone(); s.art = picture(t.images); if s.art.is_empty() { s.art = picture(w.images) } }
     .Some(s)
 }
 
@@ -98,7 +99,7 @@ priv fn now_playing(mut s: State, body: str) fails { std.json.Bad } {
     }
 }
 
-priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
+priv fn land(mut s: State, want: Want, body: str, mut cmds: ui.Cmds<Msg>) fails { std.json.Bad } {
     match want {
         .Player => if !s.settling && !s.here { now_playing(mut s, body)? }
         .Queue => {
@@ -130,7 +131,7 @@ priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
             know(mut s, s.recent.clone())
             shelve(mut s)
             // Something to start with, as it was left.
-            if s.song is .None && s.recent.len() > 0 && s.here { ready(mut s, .Recent, 0) }
+            if s.song is .None && s.recent.len() > 0 && s.here && (s.mine.begun || !s.mine.on) { ready(mut s, .Recent, 0) }
         }
         .Top => { let songs = tracks(std.json.decode<strum.wire.Tracks>(body)?); seek_art(mut s, songs, []); s.top = songs; know(mut s, s.top.clone()); shelve(mut s) }
         .Saved(from) => {
@@ -203,8 +204,13 @@ priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
             s.found = songs
             s.found_cards = cards
             apart(mut s)
+            talk_found(mut s, r)
             know(mut s, s.found.clone())
         }
+        .Shows(from) => series_landed(mut s, false, from, body)?
+        .Books(from) => series_landed(mut s, true, from, body)?
+        .Parts(of, from, check) => parts_landed(mut s, of, from, check, body, mut cmds)?
+        .Part(uri) => part_landed(mut s, uri, body, mut cmds)?
         .Nothing | .Told(_) | .Cover(_, _) | .Ahead(_) => {}
     }
 }
@@ -220,7 +226,7 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
             if want is .Player && !s.here && !s.settling { s.here = true; s.playing = false; s.speaker = HERE }
             return
         }
-        try { land(mut s, want, body)? } catch { std.json.Bad { .. } => s.say("Spotify sent something Strum can't read", mut cmds) }
+        try { land(mut s, want, body, mut cmds)? } catch { std.json.Bad { .. } => s.say("Spotify sent something Strum can't read", mut cmds) }
         return
     }
     let tapped = want is .Nothing || want is .Told(_) || want is .Page(_, _) || want is .Search(_)
@@ -238,6 +244,19 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
                 s.orders.push(.Say(deck_do("activate")))
                 cmds.after(std.time.millis(1000), .Again(s.start_no))
                 return
+            }
+            if is_talk(s.lead()) {
+                // The Web API plays songs, and by its documentation nothing else. Soloist itself takes episodes.
+                if (status == 400 || status == 403) && !s.talk.direct { s.talk.direct = true; s.orders.push(.Say(deck_play(s.lead()))); return }
+                // A weak signal: the place is safe, and it's tried again for some minutes.
+                if status == 0 && s.tries < 30 {
+                    s.tries += 1
+                    s.pending = .Some(call.clone())
+                    s.start_no += 1
+                    if s.tries == 1 { s.say("Waiting for the network…", mut cmds) }
+                    cmds.after(std.time.millis(6000), .Again(s.start_no))
+                    return
+                }
             }
             cannot(mut s, if status == 404 { "Spotify can’t see this computer yet. Try again in a moment." }
                 else if status == 403 { "Spotify won’t play that here" }
@@ -259,6 +278,16 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
         // The screen already shows the change, so go back to what's really so.
         s.settling = false
         s.asks.push(Ask { want: .Player, call: strum.wire.player() })
+    }
+    if want is .Parts(of, from, false) {
+        if s.talk.page is .Some(p) { if p.series.uri == of.uri && p.parts.is_empty() && from == 0 {
+            let q = p.clone()
+            q.loading = false
+            q.series.locked = of.book && (status == 403 || status == 404)
+            q.note = if of.book && (status == 403 || status == 404) { "This book isn’t in your plan, or not sold where you are." } else { "Spotify couldn’t be reached. Go back and try again." }
+            s.talk.page = .Some(q)
+        } }
+        return
     }
     if want is .Page(uri, from) {
         let (card, kept) = if s.page is .Some(p) { (p.card.clone(), p.kept) } else { (Card {}, false) }

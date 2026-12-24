@@ -315,3 +315,18 @@ priv fn place_of_loved(out: Vec<Song>) -> u64 { let sum = 0u64; for i in 0..out.
 priv fn album_order(s: State) -> str { let o = ""; for c in s.albums { o = "${o}${c.uri}" }; o }
 /// The parts of lists asked for.
 priv fn pages(s: State) -> str { let o = ""; for a in s.asks { if a.want is .Page(_, _) { o = "${o}${a.call.path}" } }; o }
+test "a fast network doesn't put another song in place of the one left on" {
+    let s = State { now_ns: 5 * SEC, here: true }
+    s.with_diary()
+    let c = ui.Cmds.new<Msg>()
+    s.reply(.Recent, 200, "{\"items\":[{\"track\":{\"uri\":\"spotify:track:x\",\"id\":\"x\",\"name\":\"Other\",\"duration_ms\":1000}}]}", mut c)
+    assert s.recent.len() == 1 && s.song is .None
+    let m = Moment { song: .Some(a_song(4)), ms: 70_000, queue: [], picked: 0, list: [], context: "", from: .None, shuffle: false }
+    learns(mut s, .Begin { moment: .Some(m), shelves: .None, saved: [], saver: false })
+    assert s.lead() == "spotify:track:4" && s.position() >= 70_000
+    // With nothing left on, the last one heard will do.
+    let t = State { now_ns: 5 * SEC, here: true, recent: several(2) }
+    t.with_diary()
+    learns(mut t, .Begin { moment: .None, shelves: .None, saved: [], saver: false })
+    assert t.lead() == "spotify:track:0"
+}

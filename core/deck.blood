@@ -12,7 +12,7 @@ namespace strum
 @derive(std.Json) priv struct Trim { identity: Option<Name>, visual_identity: Option<Look>, parent: Option<Link>, creators: Option<Vec<Link>>, playback: Option<Length> }
 @derive(std.Json) priv struct Thing { uri: Option<str>, decorations: Option<Trim> }
 @derive(std.Json) priv struct Place { position_ms: Option<f64>, timestamp_ms: Option<f64>, speed: Option<f64> }
-@derive(std.Json) priv struct Modes { shuffle: Option<bool>, repeat: Option<str> }
+@derive(std.Json) priv struct Modes { shuffle: Option<bool>, repeat: Option<str>, playback_speed: Option<f64> }
 @derive(std.Json) priv struct Waiting { source: Option<str>, item: Option<Thing> }
 /// Every event's fields in one: each event has some of them.
 @derive(std.Json) priv struct Frame {
@@ -40,6 +40,8 @@ pub fn deck_do(command: str) -> str { std.json.encode(Plain { kind: "command", c
 pub fn deck_seek(ms: u64) -> str { std.json.encode(Move { kind: "command", command: "seek", position_ms: ms }) }
 pub fn deck_loud(pct: u64) -> str { std.json.encode(Level { kind: "command", command: "set_volume", volume: pct }) }
 pub fn deck_add(uri: str) -> str { std.json.encode(Add { kind: "command", command: "add_to_queue", uri: uri.clone() }) }
+/// Plays one thing by itself; it takes an episode too.
+pub fn deck_play(uri: str) -> str { std.json.encode(Add { kind: "command", command: "play", uri: uri.clone() }) }
 pub fn deck_switch(command: str, on: bool) -> str { std.json.encode(Switch { kind: "command", command: command.clone(), enabled: on }) }
 /// Repeating a song and repeating a list are two switches; the one not wanted goes off first.
 pub fn deck_repeat(r: Repeat) -> Vec<str> {
@@ -104,6 +106,7 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
         if move song_from(t) is .Some(x) {
             let now = if s.song is .Some(old) { old.uri.clone() } else { "" }
             if x.uri != now {
+                if uninvited(mut s, x.uri) { if text(f.status) == "playing" { s.orders.push(.Say(deck_do("pause"))) }; return }
                 // The song before, still on its way out.
                 if (s.settling || s.starting) && x.uri == s.leaving { return }
                 show(mut s, x)
@@ -121,10 +124,13 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
         let ms = p.position_ms ?? 0.0
         let then = p.timestamp_ms ?? 0.0
         if speed > 0.0 && then > 0.0 && wall.to_f64() > then { ms += (wall.to_f64() - then) * speed }
-        if !s.starting { s.base_ms = ms.to_u64(); s.at_ns = s.now_ns }
+        if speed > 0.1 { s.rate = speed }
+        // While back and ahead are being tapped, the place is where the taps have got to.
+        if !s.starting && !s.talk.tapping { s.base_ms = ms.to_u64(); s.at_ns = s.now_ns }
     }
     if f.volume is .Some(pct) { if !s.settling && s.mine.hush is .None { s.volume = pct.to_f32() / 100.0 } }
     if f.options is .Some(o) {
+        if o.playback_speed is .Some(r) { if r > 0.1 { s.rate = r } }
         if !s.settling {
             if o.shuffle is .Some(on) { s.shuffle = on }
             if o.repeat is .Some(r) { s.repeat = if r == "track" { .Track } else if r == "context" { .Context } else { .Off } }

@@ -1,0 +1,381 @@
+/// Podcasts and books, told as the screen, Soloist and the diary would tell it.
+namespace strum
+
+const S1: u64 = 1_000_000_000
+priv fn an_episode(n: u64) -> Part { Part { uri: "spotify:episode:e${n}", id: "e${n}", title: "Talk ${n}", of: "spotify:show:p", series: "The Pod", art: "http://p", ms: 1_800_000, day: 20_000 + n.to_i64(), notes: "x" } }
+priv fn a_chapter(n: u64) -> Part { Part { uri: "spotify:episode:c${n}", id: "c${n}", title: "Chapter ${n}", of: "spotify:show:b", series: "The Book", art: "http://b", ms: 600_000, no: n, book: true, notes: "x" } }
+priv fn the_book() -> Vec<Part> { [a_chapter(1), a_chapter(2), a_chapter(3)] }
+priv fn doing(mut s: State, move m: Msg) -> ui.Cmds<Msg> { let c = ui.Cmds.new<Msg>(); update(mut s, move m, mut c); move c }
+priv fn do_it(mut s: State, move x: Do) { let _ = doing(mut s, .Do(move x)) }
+priv fn passes_by(mut s: State, sec: u64) { for _ in 0..sec { s.now_ns += S1; let _ = doing(mut s, .Second) } }
+/// On another speaker, so every tap turns into a web request.
+priv fn listener() -> State {
+    let s = State { now_ns: 5 * S1, wall_ms: 1_798_142_400_000, here: false, speaker: "Kitchen" }
+    s.with_diary()
+    s.talk.desk.going = [an_episode(1), an_episode(2), an_episode(3)]
+    s
+}
+priv fn begun(mut s: State, p: Part) { let c = ui.Cmds.new<Msg>(); speak(mut s, p, .None, mut c); keep_count(mut s, mut c) }
+priv fn said_so(mut s: State) -> str {
+    let o = ""
+    for x in std.mem.take(mut s.orders) { if x is .Note(n) { if n is .Say(y) {
+        let w = match y {
+            .Place { part, ms } => "${part.title} at ${ms / 1000}; "
+            .Spot { part, ms } => "left ${part.title} at ${ms / 1000}; "
+            .Spoke { part, ms } => "heard ${ms / 1000}s of ${part.title}; "
+            .Done(l, on) => "done ${tail(l[0])} ${on}; "
+            .Queue(l) => { let q = "queue"; for z in l { q = "${q} ${z.id}" }; "${q}; " }
+            .Hide(u, on) => "hide ${tail(u)} ${on}; "
+            .Fresh(l, on) => "fresh ${l.len()} ${on}; "
+            .Slept(u, ms) => "slept ${tail(u)} ${ms / 1000}; "
+            _ => ""
+        }
+        o = "${o}${w}"
+    } } }
+    o.trim().clone()
+}
+priv fn web_told(mut s: State) -> str { let o = ""; for a in std.mem.take(mut s.asks) { if a.want is .Told(c) { o = "${o}${c.path} ${c.body}\n" } }; o.trim().clone() }
+priv fn on_now(s: State) -> str { if s.song is .Some(x) { "${tail(x.uri)} ${s.position() / 1000}" } else { "" } }
+
+test "a longer break goes back further" {
+    assert rewind(5_000) == 0 && rewind(60_000) == 3000 && rewind(1_000_000) == 10_000 && rewind(50_000_000) == 20_000 && rewind(900_000_000) == 30_000
+    let p = an_episode(1)
+    p.at = 600_000
+    p.heard = 0
+    assert begin_ms(p, Rules {}, 100_000_000) == 570_000
+    // Finished, it begins again, past the jingle if there's one to leave out.
+    p.done = true
+    assert begin_ms(p, Rules {}, 0) == 0 && begin_ms(p, Rules { intro: 30_000 }, 0) == 30_000
+}
+
+test "the credits count as the end" {
+    assert heard_out(1_750_000, 1_800_000, false) && !heard_out(1_700_000, 1_800_000, false)
+    // In three hours of talk no more than two minutes do.
+    assert !heard_out(10_600_000, 10_800_000, false) && heard_out(10_690_000, 10_800_000, false)
+    assert !heard_out(590_000, 600_000, true) && heard_out(596_000, 600_000, true)
+}
+
+test "names say the season, the kind and the series" {
+    assert "${season_of("S2 E4: The Door")} ${season_of("Season 3, Episode 1")} ${season_of("s01e09")} ${season_of("Class of 98")} ${season_of("NASA’s 2 moons")}" == "2 3 1 0 0"
+    assert kind_word("Introducing: Our New Show") == "Trailer" && kind_word("BONUS: outtakes") == "Bonus" && kind_word("Episode 4").is_empty()
+    let (a, n) = series_of("Dune Messiah (Dune Chronicles, Book 2)")
+    let (b, m) = series_of("The Way of Kings: Book One of the Stormlight Archive")
+    let (c, k) = series_of("The Book Thief")
+    assert "${a} ${n}|${b} ${m}|${c} ${k}" == "Dune Chronicles 2|Stormlight Archive 1| 0"
+}
+
+test "told in order, or the news" {
+    let l: Vec<Part> = []
+    for i in 1..9u64 { let p = an_episode(i); p.title = "Chapter ${i}: Snow"; l.push(p) }
+    assert is_serial(l, 8)
+    // Nobody starts at the first of two thousand.
+    assert !is_serial(l, 2145)
+    for i in 0..l.len() { l[i].title = "A talk about ${i}" }
+    assert !is_serial(l, 8)
+    let p = SeriesPage { series: Series { uri: "p", total: 8 }, parts: l }
+    p.arrange()
+    assert p.rows[0].day == 20_008
+    p.series.rules.order = 1
+    p.arrange()
+    assert p.rows[0].day == 20_001
+    p.find = "about 3"
+    p.arrange()
+    assert p.rows.len() == 1
+}
+
+test "show notes are read: lines, links and times" {
+    let html = "<p>Hello &amp; welcome.</p><p>Find us at <a href=\"https://pod.example/a?b=1&amp;c=2\">our site</a> or https://other.example/x.</p><p>(00:00) Intro<br/>(12:30) The heist<br/>1:02:03 - Aftermath</p>"
+    let l = note_lines(html)
+    assert l.len() == 5 && l[0].text == "Hello & welcome." && l[1].links.len() == 2
+    let (name, to) = l[1].links[0].clone()
+    let (_, bare) = l[1].links[1].clone()
+    assert name == "our site" && to == "https://pod.example/a?b=1&c=2" && bare == "https://other.example/x"
+    let s = stops_in(html, 5_000_000)
+    assert s.len() == 3 && s[1] == Stop { ms: 750_000, title: "The heist" } && s[2].ms == 3_723_000
+    assert stop_at(s, 800_000) == 1
+    // A time of day, or times that make no sense in it, are no chapters.
+    assert stops_in("Join us at 7:30 pm\nand 9:00 am", 5_000_000).is_empty()
+    assert stops_in("(00:00) A\n(50:00) B", 1_000_000).is_empty()
+    assert stops_in("5:00 Second\n6:00 Third", 1_000_000)[0].title == "Beginning"
+}
+
+test "a part goes on where it was left, and other things never lose its place" {
+    let s = listener()
+    let p = an_episode(1)
+    p.at = 600_000
+    p.heard = s.wall() - 7_200_000
+    s.top = [Song { uri: "spotify:track:1", title: "Song", artist: "A", ms: 200_000 }, Song { uri: "spotify:track:2", title: "Song 2", artist: "A", ms: 200_000 }]
+    begun(mut s, p)
+    assert on_now(s) == "e1 580" && web_told(mut s).contains("\"position_ms\":580000")
+    let _ = said_so(mut s)
+    passes_by(mut s, 12)
+    // Written down every five seconds.
+    assert said_so(mut s) == "Talk 1 at 585; Talk 1 at 590;"
+    let _ = doing(mut s, .Play(.Top, 0))
+    assert said_so(mut s).starts_with("Talk 1 at 592; left Talk 1 at 592;") && on_now(s) == "1 0"
+    // And the music comes back after the talk.
+    s.now_ns += 40 * S1
+    begun(mut s, an_episode(2))
+    assert on_now(s) == "e2 0"
+    do_it(mut s, .Music)
+    assert on_now(s) == "1 40" && s.playing && s.talk.now is .None && s.queue.len() == 1
+}
+
+test "taps on back and ahead add up, and go out once" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    passes_by(mut s, 100)
+    let _ = web_told(mut s)
+    let _ = doing(mut s, .Next)
+    do_it(mut s, .Skip(true))
+    assert s.tap_word() == "+1 min" && web_told(mut s).is_empty()
+    do_it(mut s, .Skip(false))
+    assert s.tap_word() == "+45 s"
+    do_it(mut s, .Land(s.talk.tap_no))
+    assert on_now(s) == "e1 145" && web_told(mut s) == "/me/player/seek?position_ms=145000" && s.tap_word().is_empty()
+    // The steps are the listener's to set.
+    do_it(mut s, .Step(true))
+    assert s.talk.ahead == 45
+}
+
+test "a long jump can be taken back, and is remembered" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    passes_by(mut s, 100)
+    let _ = said_so(mut s)
+    let _ = doing(mut s, .Seek(0.5))
+    assert on_now(s) == "e1 900" && said_so(mut s).contains("left Talk 1 at 100")
+    assert s.toast == "You were at 1:40" && act_word(s.mine.act) == "Go there"
+    let _ = doing(mut s, .Act)
+    assert on_now(s) == "e1 100"
+}
+
+test "a finger further from the bar moves the place more finely" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    do_it(mut s, .Drag { x: 0.5, y: 0.0, over: false })
+    do_it(mut s, .Drag { x: 0.5, y: 200.0, over: false })
+    do_it(mut s, .Drag { x: 0.6, y: 200.0, over: false })
+    let at = s.scrub ?? 0.0
+    assert at > 0.504 && at < 0.506
+    do_it(mut s, .Drag { x: 0.6, y: 200.0, over: true })
+    assert s.scrub is .None && s.position() > 905_000 && s.position() < 912_000
+}
+
+test "resuming goes back a little after a break" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    passes_by(mut s, 60)
+    let _ = doing(mut s, .Toggle)
+    s.now_ns += 600 * S1
+    let _ = doing(mut s, .Toggle)
+    assert on_now(s) == "e1 50"
+    // Pulling out the headphones pauses, and goes back a bit more than a pause that short would.
+    s.here = true
+    s.loaded = true
+    s.deck = .Ready
+    passes_by(mut s, 10)
+    s.heard.push(.Unplugged)
+    let _ = doing(mut s, .Wake)
+    assert !s.playing
+    let _ = doing(mut s, .Toggle)
+    assert on_now(s) == "e1 55"
+}
+
+test "one part over, the next in the queue begins, then the offer of a sensible one" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    let q = an_episode(2)
+    q.at = 300_000
+    q.heard = s.wall()
+    s.talk.queue = [q]
+    s.base_ms = 1_798_000
+    s.at_ns = s.now_ns
+    passes_by(mut s, 1)
+    s.playing = false
+    let _ = doing(mut s, .Second)
+    assert on_now(s) == "e2 300" && s.talk.queue.is_empty() && said_so(mut s).contains("done e1 true; queue;")
+    passes_by(mut s, 1)
+    // Nothing else is queued: what follows is offered, not forced.
+    s.talk.next = .Some(an_episode(3))
+    s.base_ms = 1_799_000
+    s.at_ns = s.now_ns
+    let _ = doing(mut s, .Second)
+    s.playing = false
+    let _ = doing(mut s, .Second)
+    assert !s.playing && s.toast == "Next: Talk 3" && act_word(s.mine.act) == "Play"
+    let _ = doing(mut s, .Act)
+    assert on_now(s) == "e3 0" && s.playing
+}
+
+test "a book goes from chapter to chapter, and back over the edge" {
+    let s = listener()
+    s.talk.page = .Some(SeriesPage { series: Series { uri: "spotify:show:b", title: "The Book", book: true }, parts: the_book() })
+    begun(mut s, a_chapter(1))
+    assert s.queue.len() == 2 && web_told(mut s).contains("episode:c1\",\"spotify:episode:c2\",\"spotify:episode:c3")
+    do_it(mut s, .Turn(true))
+    assert on_now(s) == "c2 0" && chapter_no(s) == 1
+    passes_by(mut s, 6)
+    do_it(mut s, .Skip(false))
+    assert on_now(s) == "c1 591"
+    // Spotify goes on by itself.
+    passes_by(mut s, 7)
+    let c = ui.Cmds.new<Msg>()
+    show(mut s, song_for(a_chapter(2)))
+    keep_count(mut s, mut c)
+    assert chapter_no(s) == 1 && s.playing
+    assert said_so(mut s).contains("done c1 true")
+}
+
+test "the sleep timer stops at the end of the chapter, and one tap gives more" {
+    let s = listener()
+    s.talk.page = .Some(SeriesPage { series: Series { uri: "spotify:show:b", title: "The Book", book: true }, parts: the_book() })
+    begun(mut s, a_chapter(1))
+    passes_by(mut s, 50)
+    let _ = doing(mut s, .SleepSong)
+    assert s.toast == "Stopping at the end of this chapter" && said_so(mut s).contains("slept c1 50")
+    s.base_ms = 598_000
+    s.at_ns = s.now_ns
+    passes_by(mut s, 1)
+    let c = ui.Cmds.new<Msg>()
+    show(mut s, song_for(a_chapter(2)))
+    keep_count(mut s, mut c)
+    assert !s.playing && s.mine.sleep is .Off && act_word(s.mine.act) == "15 more minutes"
+    let _ = doing(mut s, .Act)
+    assert s.playing && s.sleep_word() == "15 min" || s.sleep_word() == "16 min"
+}
+
+test "the queue is moved about, cleared and brought back" {
+    let s = listener()
+    s.talk.queue = [an_episode(1), an_episode(2), an_episode(3)]
+    do_it(mut s, .Drop(0, QUEUE_ROW * 1.6))
+    assert said_so(mut s) == "queue e2 e3 e1;"
+    do_it(mut s, .QueueOut(1))
+    assert said_so(mut s) == "queue e2 e1;"
+    let _ = doing(mut s, .Act)
+    assert said_so(mut s) == "queue e2 e3 e1;" && s.queue_ms() == 5_400_000
+    s.talk.about = .Some(an_episode(1))
+    do_it(mut s, .Later(true))
+    assert said_so(mut s) == "queue e1 e2 e3;"
+    do_it(mut s, .RowDrop(.Going, 1, 120.0))
+    assert said_so(mut s) == "queue e1 e3 e2;"
+}
+
+test "what fits into half an hour" {
+    let half = an_episode(1)
+    half.at = 300_000
+    let long = an_episode(2)
+    long.ms = 3_000_000
+    let whole = an_episode(3)
+    let short = an_episode(4)
+    short.ms = 100_000
+    let l = fitting([long, whole, short, half], 30, 1.0)
+    assert l.len() == 2 && l[0].id == "e1" && l[1].id == "e3"
+    // Sped up, more fits.
+    assert fitting([an_episode(2)], 20, 1.5).len() == 1 && fitting([an_episode(2)], 20, 1.0).is_empty()
+}
+
+test "another speed is accounted for" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    s.rate = 2.0
+    s.now_ns += 60 * S1
+    assert on_now(s) == "e1 120"
+    assert left_word(600_000, 2.0) == "5 min left" && s.queue_ms() == 840_000
+}
+
+test "marked, dismissed and cleared, with a way back" {
+    let s = listener()
+    do_it(mut s, .Dismiss(0))
+    assert said_so(mut s) == "hide e1 true;" && s.talk.desk.going.len() == 2
+    let _ = doing(mut s, .Act)
+    assert said_so(mut s) == "hide e1 false;"
+    s.talk.desk.inbox = [an_episode(4), an_episode(5)]
+    do_it(mut s, .RowDrop(.Inbox, 0, -120.0))
+    assert said_so(mut s) == "fresh 1 false;" && s.talk.desk.inbox.len() == 1
+    do_it(mut s, .ClearInbox)
+    let _ = doing(mut s, .Act)
+    assert said_so(mut s) == "fresh 1 false; fresh 1 true;"
+    do_it(mut s, .About(.Going, 0))
+    do_it(mut s, .Played(true))
+    assert said_so(mut s) == "done e2 true;"
+}
+
+test "further along elsewhere is offered, once" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    passes_by(mut s, 3)
+    let body = "{\"uri\":\"spotify:episode:e1\",\"id\":\"e1\",\"name\":\"Talk 1\",\"duration_ms\":1800000,\"html_description\":\"<p>(00:00) A</p><p>(10:00) B</p>\",\"release_date\":\"2026-12-01\",\"is_playable\":true,\"resume_point\":{\"fully_played\":false,\"resume_position_ms\":900000},\"show\":{\"uri\":\"spotify:show:p\",\"id\":\"p\",\"name\":\"The Pod\"}}"
+    let c = ui.Cmds.new<Msg>()
+    s.reply(.Part("spotify:episode:e1"), 200, body, mut c)
+    assert s.toast == "Elsewhere you got to 15:00" && s.talk.stops.len() == 2
+    let _ = doing(mut s, .Act)
+    assert on_now(s) == "e1 900"
+    s.reply(.Part("spotify:episode:e1"), 200, body, mut c)
+    assert s.toast.is_empty()
+    // It says nothing of places without the right to: that's told in the library.
+    s.reply(.Part("spotify:episode:e1"), 200, body.replace("\"resume_point\":{\"fully_played\":false,\"resume_position_ms\":900000},", ""), mut c)
+    assert s.talk.blind
+}
+
+test "Soloist takes an episode itself when the web refuses, and what's uninvited is stopped" {
+    let s = listener()
+    s.here = true
+    s.loaded = true
+    s.deck = .Ready
+    s.me = "me"
+    begun(mut s, an_episode(1))
+    assert s.starting
+    let _ = said_so(mut s)
+    let c = ui.Cmds.new<Msg>()
+    s.reply(.Told(strum.wire.resume()), 403, "{}", mut c)
+    let asked = ""
+    for o in std.mem.take(mut s.orders) { if o is .Say(t) { asked = t.clone() } }
+    assert asked.contains("\"command\":\"play\"") && asked.contains("spotify:episode:e1") && s.starting
+    // It's heard once Soloist says so; begun in the wrong place, it's moved.
+    s.talk.land = .Some(600_000)
+    s.deck_says("{\"type\":\"playback_state\",\"status\":\"playing\",\"is_active\":true,\"item\":{\"uri\":\"spotify:episode:e1\"},\"position\":{\"position_ms\":0,\"timestamp_ms\":0,\"speed\":1.5},\"options\":{\"playback_speed\":1.5}}", 0, mut c)
+    keep_count(mut s, mut c)
+    assert on_now(s) == "e1 600" && s.rate == 1.5
+    // At the end, Spotify goes on to something of its own choosing.
+    s.base_ms = 1_799_500
+    s.at_ns = s.now_ns
+    keep_count(mut s, mut c)
+    s.settling = false
+    s.deck_says("{\"type\":\"track_changed\",\"status\":\"playing\",\"item\":{\"uri\":\"spotify:episode:zzz\"}}", 0, mut c)
+    keep_count(mut s, mut c)
+    assert !s.playing && on_now(s) == "e1 0" && s.talk.ended
+    s.deck_says("{\"type\":\"track_changed\",\"status\":\"playing\",\"item\":{\"uri\":\"spotify:episode:yyy\"}}", 0, mut c)
+    keep_count(mut s, mut c)
+    assert on_now(s) == "e1 0"
+}
+
+test "a weak signal keeps trying, and the place stays" {
+    let s = listener()
+    s.here = true
+    s.deck = .Ready
+    s.me = "me"
+    let p = an_episode(1)
+    p.at = 700_000
+    p.heard = s.wall()
+    begun(mut s, p)
+    let c = ui.Cmds.new<Msg>()
+    for _ in 0..5 {
+        s.reply(.Told(strum.wire.resume()), 0, "", mut c)
+        keep_count(mut s, mut c)
+        assert s.starting && s.position() == 700_000
+        update(mut s, .Again(s.start_no), mut c)
+    }
+    assert s.toast == "Waiting for the network…"
+}
+
+test "headphones and lock screens go by seconds in speech, by songs in music" {
+    let s = listener()
+    begun(mut s, an_episode(1))
+    passes_by(mut s, 50)
+    for r in [Remote.Next, .Next, .Previous] { s.heard.push(.Remote(r)); let _ = doing(mut s, .Wake) }
+    assert on_now(s) == "e1 95"
+    s.heard.push(.Remote(.Pause))
+    let _ = doing(mut s, .Wake)
+    assert !s.playing
+}

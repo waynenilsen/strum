@@ -1,0 +1,45 @@
+/// Podcasts and books as the Web API tells of them.
+namespace strum.sim
+
+priv fn world(scopes: str) -> Sim {
+    let s = Sim { db: Db.new(), now: 1700000000000, seed: [1u8], base: "http://127.0.0.1:1" }
+    seed(mut s.db)
+    s.db.put("access", "t", std.json.encode(Grant { app: APP.clone(), user: "demo", scopes: scopes.clone(), expires: 1800000000000 }))
+    s
+}
+priv fn get(mut s: Sim, path: str, query: str) -> str {
+    let r = s.answer(Req { method: "GET", host: "api.spotify.com", path: path.clone(), query: query.clone(), headers: [("authorization", "Bearer t")], body: [] })
+    "${r.status} ${std.text.from_utf8_lossy(r.body)}"
+}
+const ALL: str = "user-library-read user-read-playback-position user-read-playback-state"
+
+test "places are told only to those allowed to know" {
+    let id = id_for("talk kitchen 6 The Onion Problem")
+    for (scopes, told) in [(ALL, true), ("user-library-read", false)] {
+        let s = world(scopes)
+        s.db.put("place", "demo/${id}", std.json.encode(Place { ms: 91_000, done: false }))
+        let said = get(mut s, "/v1/episodes/${id}", "")
+        assert said.starts_with("200") && said.contains("The Onion Problem") && said.contains("\"show\"")
+        assert said.contains("\"resume_position_ms\":91000") == told
+    }
+}
+test "followed shows, their episodes in pages, and a new one on top" {
+    let s = world(ALL)
+    let shows = get(mut s, "/v1/me/shows", "limit=50")
+    assert shows.contains("Salt Road") && shows.contains("Morning Brief") && !shows.contains("Deep Field")
+    let id = id_for("show Morning Brief")
+    let far = get(mut s, "/v1/shows/${id}/episodes", "limit=50&offset=100")
+    assert far.contains("\"total\":130") && far.split("\"spotify:episode:").len() == 31
+    assert air(mut s.db, "Morning Brief", "Extra", 20812).starts_with("spotify:episode:")
+    let top = get(mut s, "/v1/shows/${id}/episodes", "limit=1")
+    assert top.contains("Extra") && top.contains("2026-12-25") && top.contains("\"total\":131")
+}
+test "books have readers and chapters, and some are out of reach" {
+    let s = world(ALL)
+    let book = get(mut s, "/v1/audiobooks/${id_for("show The Tide Keeper (Harbor Chronicles, Book 1)")}", "")
+    assert book.contains("Maren Holt") && book.contains("Joss Reed")
+    let locked = get(mut s, "/v1/audiobooks/${id_for("show Letters to the North")}/chapters", "limit=50")
+    assert locked.contains("\"is_playable\":false")
+    assert get(mut s, "/v1/search", "q=salt&type=show,episode,audiobook&limit=10").contains("The Salt Door")
+}
+test "days become dates" { assert date_of(0) == "1970-01-01" && date_of(20811) == "2026-12-24" && date_of(11016) == "2000-02-29" }

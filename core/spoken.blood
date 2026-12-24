@@ -1,0 +1,638 @@
+/// Spoken word: podcast episodes and the chapters of books. Unlike a song, each has a place of its
+/// own that's never lost, so they have their own types, queue and tables, and never touch the music's.
+namespace strum
+
+/// An episode of a podcast, or a chapter of a book.
+@derive(std.Json) pub struct Part {
+    pub uri: str = ""
+    pub id: str = ""
+    pub title: str = ""
+    /// The podcast or book it's from.
+    pub of: str = ""
+    pub series: str = ""
+    pub art: str = ""
+    pub ms: u64 = 0
+    /// When it came out, in days since 1970; and its place in a book.
+    pub day: i64 = 0
+    pub no: u64 = 0
+    pub book: bool = false
+    /// Not to be had with this account.
+    pub locked: bool = false
+    /// What's written about it, as Spotify's HTML.
+    pub notes: str = ""
+    /// Where Spotify says it was left, on whatever device.
+    pub their_ms: u64 = 0
+    pub their_done: bool = false
+    /// Where it was left here, whether it was heard to the end, when last, and whether it's new.
+    pub at: u64 = 0
+    pub done: bool = false
+    pub heard: i64 = 0
+    pub fresh: bool = false
+}
+
+/// How one podcast or book is to be treated.
+@derive(std.Json, Eq) pub struct Rules {
+    /// Its new episodes stay out of the inbox.
+    pub quiet: bool = false
+    /// 0 as Strum sees fit, 1 oldest first, 2 newest first.
+    pub order: u64 = 0
+    /// How much to leave out at the beginning and at the end.
+    pub intro: u64 = 0
+    pub outro: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum Reading { Next, Now, Done }
+
+/// A podcast or a book.
+@derive(std.Json) pub struct Series {
+    pub uri: str = ""
+    pub id: str = ""
+    pub title: str = ""
+    /// Its author, or whoever makes it; and who reads it.
+    pub by: str = ""
+    pub narrator: str = ""
+    pub art: str = ""
+    pub about: str = ""
+    pub book: bool = false
+    pub total: u64 = 0
+    pub followed: bool = false
+    pub locked: bool = false
+    pub rules: Rules = Rules {}
+    /// How much it's listened to of late; new episodes; the day of the newest; and for a book, its length and what's left of it.
+    pub score: f64 = 0.0
+    pub fresh: u64 = 0
+    pub newest: i64 = 0
+    pub ms: u64 = 0
+    pub left: u64 = 0
+    pub begun: bool = false
+    pub over: bool = false
+}
+pub fn Series.reading(s: Series) -> Reading { if s.over { .Done } else if s.begun { .Now } else { .Next } }
+
+pub struct Mark { pub id: i64 = 0, pub part: Part = Part {}, pub ms: u64 = 0, pub note: str = "", pub at: i64 = 0 }
+/// A chapter inside an episode, from the times in its notes.
+@derive(Eq) pub struct Stop { pub ms: u64, pub title: str }
+/// Where a part was left once.
+pub struct Spot { pub ms: u64, pub at: i64 }
+
+pub struct SpokenStats { pub podcasts: u64 = 0, pub books: u64 = 0, pub finished: Vec<Series> = [], pub shows: Vec<Use> = [] }
+
+/// What's written down about speech, and what's asked about it.
+pub enum Say {
+    /// Where a part is by now; that it was left there; and how long it was listened to.
+    Place { part: Part, ms: u64 }
+    Spot { part: Part, ms: u64 }
+    Spoke { part: Part, ms: u64 }
+    Done(Vec<str>, bool)
+    /// All of it, or all that came before this one.
+    AllDone(str, bool)
+    Older(str)
+    Hide(str, bool)
+    /// Everything followed, from Spotify.
+    Followed(Vec<Series>, bool)
+    Follow(Series, bool)
+    Rules(str, Rules)
+    /// Parts as Spotify lists them. After a look for new ones, `checked`.
+    Parts { series: Series, parts: Vec<Part>, checked: bool }
+    Queue(Vec<Part>)
+    Set(str, str)
+    Music(Moment)
+    /// In or out of the inbox.
+    Fresh(Vec<str>, bool)
+    Mark(Part, u64)
+    MarkNote(i64, str)
+    Unmark(i64)
+    Export(str)
+    /// The sleep timer was set here.
+    Slept(str, u64)
+    Woke
+
+    Begin
+    Front
+    Open(Series)
+    Chapters(str)
+    Part(str)
+    Marks(str)
+    Spots(str)
+    /// What to offer when this one is over.
+    Next(str)
+    /// Podcasts to look at for new episodes.
+    Due(bool)
+    Fill
+    Fit(u64)
+    Find(u64, str)
+    Stats(Span)
+}
+
+pub enum Said {
+    Begin { queue: Vec<Part>, now: Option<Part>, music: Option<Moment>, back: u64, ahead: u64, larger: u64 }
+    Front(Desk)
+    /// Everything known of one, and how much of it is heard on an average day.
+    Page { series: Series, parts: Vec<Part>, pace: u64 }
+    Chapters(str, Vec<Part>)
+    Part(Part)
+    Marks(str, Vec<Mark>)
+    Marked(Mark)
+    Spots(str, Vec<Spot>)
+    Next(str, Option<Part>)
+    Due(Vec<Series>)
+    Fill(Vec<Part>)
+    Fit(u64, Vec<Part>)
+    Found(u64, Vec<Series>, Vec<Part>)
+    Stats(SpokenStats)
+    /// Something to tell the listener.
+    Word(str)
+}
+/// What the first screens show of it.
+pub struct Desk {
+    pub going: Vec<Part> = [], pub shows: Vec<Series> = [], pub books: Vec<Series> = [], pub inbox: Vec<Part> = []
+    /// Where the sleep timer was set last night, if more was played after that.
+    pub woke: Option<Part> = .None
+    /// How often a sleep timer has been set at about this hour.
+    pub bed: u64 = 0
+}
+
+/// Lists of parts, and of podcasts and books.
+@derive(Copy, Eq) pub enum Where { Going, Inbox, Page, Queue, Found, Near, Fit }
+@derive(Copy, Eq) pub enum Which { Shows, Books, FoundShows, FoundBooks, Near }
+@derive(Copy, Eq) pub enum Section { Music, Podcasts, Books }
+@derive(Copy, Eq) pub enum Rank { Newest, Used, Name }
+@derive(Copy, Eq) pub enum Filter { All, Unplayed, Going, Done }
+@derive(Copy, Eq) pub enum Room { Lists, Series, Inbox }
+
+/// What's tapped, where it's about speech.
+pub enum Do {
+    Play(Where, u64)
+    About(Where, u64)
+    AboutNow
+    Open(Which, u64)
+    /// The podcast or book of the part on show.
+    OpenOf
+    OpenNow
+    Section(Section)
+    Rank(Rank)
+    /// Back or ahead by a few seconds, and once the tapping has stopped.
+    Skip(bool)
+    Land(u64)
+    Chapter(u64)
+    Turn(bool)
+    /// A finger on the position: how far across, how far up or down, and whether it's been let go.
+    Drag { x: f32, y: f32, over: bool }
+    Follow
+    Filter(Filter)
+    Flip
+    Find(str)
+    Played(bool)
+    PlayedAll(bool)
+    PlayedOlder
+    Restart
+    Dismiss(u64)
+    Later(bool)
+    RowDrag(Where, u64, f32)
+    RowDrop(Where, u64, f32)
+    QueueOut(u64)
+    Lift(u64, f32)
+    Drop(u64, f32)
+    Fill
+    Fit(u64)
+    Inbox
+    ClearInbox
+    Mark
+    MarkNote(str)
+    MarkKeep
+    MarkPlay(u64)
+    MarkDrop(u64)
+    MarkLink(u64)
+    Link
+    Export
+    Spot(u64)
+    Quiet
+    Intro
+    Outro
+    Step(bool)
+    Larger
+    MoreSleep
+    Woke(bool)
+    Url(str)
+    Stamp(u64)
+    Music
+    Next
+    Check
+    Renew
+}
+
+/// Orders from headphones, a lock screen or a car's own buttons.
+@derive(Copy, Eq, Show) pub enum Remote { Toggle, Play, Pause, Next, Previous, Stop, Raise, By(i64), To(u64) }
+
+pub struct SeriesPage {
+    pub series: Series
+    pub parts: Vec<Part> = []
+    /// Those that pass the filter, in the order shown.
+    pub rows: Vec<Part> = []
+    pub shown: u64 = ROWS
+    pub loading: bool = true
+    pub note: str = ""
+    pub filter: Filter = .All
+    pub find: str = ""
+    /// What's heard of it on an average day.
+    pub pace: u64 = 0
+}
+
+pub struct Talk {
+    /// The part that's on, the chapters of its book, and the stops in it.
+    pub now: Option<Part> = .None
+    pub chapters: Vec<Part> = []
+    pub stops: Vec<Stop> = []
+    /// What to offer after it.
+    pub next: Option<Part> = .None
+    pub queue: Vec<Part> = []
+    pub desk: Desk = Desk {}
+    pub room: Room = .Lists
+    pub section: Section = .Music
+    pub rank: Rank = .Newest
+    pub page: Option<SeriesPage> = .None
+    pub about: Option<Part> = .None
+    pub marks: Vec<Mark> = []
+    pub spots: Vec<Spot> = []
+    pub fit: Vec<Part> = []
+    pub fit_for: u64 = 0
+    pub found: Vec<Part> = []
+    pub found_shows: Vec<Series> = []
+    pub found_books: Vec<Series> = []
+    pub near: Vec<Part> = []
+    pub near_series: Vec<Series> = []
+    pub stats: SpokenStats = SpokenStats {}
+    /// How far the two buttons go, in seconds.
+    pub back: u64 = 15
+    pub ahead: u64 = 30
+    /// Percent on top of the usual size of text.
+    pub larger: u64 = 0
+    /// The music that was on before speech.
+    pub music: Option<Moment> = .None
+    /// The part Strum itself asked for, and where it should have begun.
+    pub asked: str = ""
+    pub land: Option<u64> = .None
+    pub direct: bool = false
+    /// It was sounding when last looked at, and where it was then.
+    pub on: bool = false
+    pub last_ms: u64 = 0
+    pub placed_ns: u64 = 0
+    /// When it was paused, by the clock on the wall, and how much more than usual to go back.
+    pub paused: i64 = 0
+    pub jolt: u64 = 0
+    /// Taps on back and ahead being added up.
+    pub tap_no: u64 = 0
+    pub tapping: bool = false
+    pub tapped: i64 = 0
+    pub tapped_ns: u64 = 0
+    /// Where the finger last was across the position.
+    pub finger: Option<f32> = .None
+    pub row_drag: Option<(Where, u64, f32)> = .None
+    pub lift: Option<(u64, f32)> = .None
+    /// The bookmark being written about.
+    pub mark: Option<Mark> = .None
+    pub note: str = ""
+    pub slept_ns: u64 = 0
+    pub bed_ns: u64 = 0
+    /// Spotify keeps places to itself until this app is allowed to see them.
+    pub blind: bool = false
+    /// Followed podcasts and books on their way.
+    pub coming: Vec<Series> = []
+    pub coming_books: Vec<Series> = []
+    pub renewing: bool = false
+    /// The rules of the podcast or book that's on.
+    pub rules: Rules = Rules {}
+    /// The part on show is over, since when, and Spotify hasn't been given another.
+    pub ended: bool = false
+    pub ended_ns: u64 = 0
+    /// How shuffling and repeating stood for the music.
+    pub modes: Option<(bool, Repeat)> = .None
+    /// Where the taps on back and ahead began, and whether the finger has only been close to the bar.
+    pub came_from: u64 = 0
+    pub coarse: bool = true
+    pub from_inbox: bool = false
+    pub checking: bool = false
+    /// The place on another device that was offered last.
+    pub offered: str = ""
+}
+
+pub fn is_talk(uri: str) -> bool { uri.starts_with("spotify:episode:") || uri.starts_with("spotify:chapter:") || uri.starts_with("demo:talk:") }
+
+// --- Rules ---
+
+/// How far to go back after a break of `gap` milliseconds: the longer it was, the more is forgotten.
+pub fn rewind(gap: i64) -> u64 {
+    if gap < 10_000 { 0 } else if gap < 300_000 { 3000 } else if gap < 3_600_000 { 10_000 } else if gap < 86_400_000 { 20_000 } else { 30_000 }
+}
+/// What's left that's worth hearing: the last bit of an episode is credits.
+pub fn credits(ms: u64, book: bool) -> u64 {
+    if book { return std.num.min(5000, ms / 10) }
+    let c = ms * 3 / 100
+    std.num.min(if c < 15_000 { 15_000 } else if c > 120_000 { 120_000 } else { c }, ms / 4)
+}
+pub fn heard_out(at: u64, ms: u64, book: bool) -> bool { ms > 0 && at + credits(ms, book) >= ms }
+/// Where to begin with a part.
+pub fn begin_ms(p: Part, r: Rules, now: i64) -> u64 {
+    if p.done || p.at == 0 || heard_out(p.at, p.ms, p.book) { return if p.ms > r.intro * 4 { r.intro } else { 0 } }
+    let back = rewind(now - p.heard)
+    if p.at > back { p.at - back } else { 0 }
+}
+/// "23 min left", at the speed it plays at.
+pub fn left_word(ms: u64, speed: f64) -> str {
+    let real = (ms.to_f64() / (if speed > 0.1 { speed } else { 1.0 })).to_u64()
+    if real < 60_000 { "Under a minute left" } else { "${length(real)} left" }
+}
+pub fn part_word(p: Part, speed: f64) -> str {
+    if p.locked { "Not in your plan" } else if p.done { "Finished" } else if p.at > 0 && p.ms > p.at { left_word(p.ms - p.at, speed) } else if p.ms > 0 { length(p.ms) } else { "" }
+}
+const SHORT_MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const DAYS: [str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+pub fn when_word(day: i64, today: i64) -> str {
+    if day <= 0 { return "" }
+    if day == today { return "Today" }
+    if day == today - 1 { return "Yesterday" }
+    if day < today && day > today - 7 { return DAYS[(day % 7).to_u64()].clone() }
+    let d = std.time.civil_from_days(day)
+    let m = SHORT_MONTHS[d.month.to_u64() - 1]
+    if d.year == std.time.civil_from_days(today).year { "${d.day.to_u64()} ${m}" } else { "${d.day.to_u64()} ${m} ${d.year}" }
+}
+/// "2024-05-17", "2024-05" or "2024", in days since 1970.
+pub fn day_of(s: str) -> i64 {
+    let cut = s.split("-")
+    let y = std.num.parse_i64(cut[0]) ?? 0
+    if y < 1900 || y > 3000 { return 0 }
+    let m = if cut.len() > 1 { std.num.parse_u64(cut[1]) ?? 1 } else { 1 }
+    let d = if cut.len() > 2 { std.num.parse_u64(cut[2][0..std.num.min(2, cut[2].len())]) ?? 1 } else { 1 }
+    if m < 1 || m > 12 || d < 1 || d > 31 { return 0 }
+    try { std.time.days_from_civil(std.time.date(y.to_i32(), std.time.Month(m.to_u8()), std.time.Day(d.to_u8()))?) } catch { _ => 0 }
+}
+
+// --- Names ---
+
+fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+/// The number that begins at `at`, and where it ends.
+priv fn number_at(s: str, at: u64) -> Option<(u64, u64)> {
+    let i = at
+    let n = 0u64
+    while i < s.len() && digit(s.byte(i)) && i < at + 6 { n = n * 10 + (s.byte(i) - '0').to_u64(); i += 1 }
+    if i == at { .None } else { .Some((n, i)) }
+}
+/// Whether the name says which one in a row it is: "Chapter 4", "3. The door", "S1 E2: …", "#12".
+pub fn is_numbered(title: str) -> bool {
+    let t = std.text.lower(title.trim())
+    if t.is_empty() { return false }
+    if digit(t.byte(0)) || t.byte(0) == '#' { return true }
+    if season_of(title) > 0 { return true }
+    for w in ["chapter ", "episode ", "part ", "ep ", "ep. ", "ep."] { if t.starts_with(w) { return true } }
+    false
+}
+/// Told in order, from the first to the last. Long-running shows number their episodes too, but nobody starts at the first of those.
+pub fn is_serial(parts: Vec<Part>, total: u64) -> bool {
+    if parts.len() < 2 || std.num.max(total, parts.len()) > 60 { return false }
+    let n = 0u64
+    for p in parts { if is_numbered(p.title) || !kind_word(p.title).is_empty() { n += 1 } }
+    n * 10 >= parts.len() * 6
+}
+/// "S2", "S02E05" or "Season 2" in a name; 0 for none.
+pub fn season_of(title: str) -> u64 {
+    let t = std.text.lower(title)
+    for i in 0..t.len() {
+        if t.byte(i) != 's' || (i > 0 && (letter(t.byte(i - 1)) || digit(t.byte(i - 1)))) { continue }
+        let at = if t[i..t.len()].starts_with("season ") { i + 7 } else { i + 1 }
+        if number_at(t, at) is .Some((n, end)) {
+            let after = if end < t.len() { t.byte(end) } else { ' ' }
+            if n > 0 && n < 100 && (after == 'e' || !letter(after)) { return n }
+        }
+    }
+    0
+}
+/// What it is besides an episode.
+pub fn kind_word(title: str) -> str {
+    let t = std.text.lower(title)
+    if t.contains("trailer") || t.starts_with("introducing") { "Trailer" } else if t.contains("bonus") { "Bonus" } else { "" }
+}
+const COUNTED: [str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+/// The series a book says it belongs to, and which one it is: "Dune Messiah (Dune Chronicles, Book 2)",
+/// "The Way of Kings: Book One of the Stormlight Archive".
+pub fn series_of(title: str) -> (str, u64) {
+    let low = std.text.lower(title)
+    let cut = low.split("book ")
+    let at = 0u64
+    for k in 0..cut.len() - 1 {
+        at += cut[k].len()
+        let n = 0u64
+        let end = at + 5
+        if number_at(low, end) is .Some((x, e)) { n = x; end = e }
+        else { for w in 0..COUNTED.len() { if low[end..low.len()].starts_with(COUNTED[w]) && (end + COUNTED[w].len() == low.len() || !letter(low.byte(end + COUNTED[w].len()))) { n = w + 1; end += COUNTED[w].len(); break } } }
+        if n > 0 && n < 200 {
+            let rest = title[end..title.len()]
+            if low[end..low.len()].starts_with(" of ") { let name = bare(rest[4..rest.len()]); if !name.is_empty() { return (name, n) } }
+            // What stands before it, back to a bracket or a colon.
+            let from = 0u64
+            for i in 0..at { let b = title.byte(i); if b == '(' || b == ':' || b == '[' { from = i + 1 } }
+            let name = bare(title[from..at])
+            if from > 0 && !name.is_empty() { return (name, n) }
+        }
+        at += 5
+    }
+    ("", 0)
+}
+/// Without the punctuation and "the" around it.
+priv fn bare(s: str) -> str {
+    let t = s.trim().clone()
+    while t.len() > 0 && (t.ends_with(",") || t.ends_with(")") || t.ends_with("]") || t.ends_with(":") || t.ends_with("-") || t.ends_with(" ") || t.ends_with("#")) { t = t[0..t.len() - 1].clone() }
+    if std.text.lower(t).starts_with("the ") { t = t[4..t.len()].clone() }
+    t.trim().clone()
+}
+
+// --- Notes ---
+
+/// One line of show notes, with the links in it and the time it names.
+@derive(Eq) pub struct NoteLine { pub text: str = "", pub links: Vec<(str, str)> = [], pub ms: Option<u64> = .None }
+
+priv fn entity(name: str) -> str {
+    match name { "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" | "#39" | "#x27" | "rsquo" => "’", "nbsp" => " ", "ndash" => "–", "mdash" => "—", "hellip" => "…", _ => "" }
+}
+/// Spotify's HTML, or plain text, as lines to read. Only links and line breaks mean anything here.
+pub fn note_lines(html: str) -> Vec<NoteLine> {
+    let out: Vec<NoteLine> = []
+    let text = std.bytes.Bytes.new()
+    let links: Vec<(str, str)> = []
+    let href = ""
+    let href_at = 0u64
+    let i = 0u64
+    let n = html.len()
+    let tagged = html.contains("<p") || html.contains("<br")
+    while i <= n {
+        let brk = i == n
+        if i < n {
+            let b = html.byte(i)
+            if b == '<' {
+                let end = i
+                while end < n && html.byte(end) != '>' { end += 1 }
+                let tag = std.text.lower(html[i..std.num.min(end + 1, n)])
+                if tag.starts_with("<a ") {
+                    let cut = tag.split("href=\"")
+                    if cut.len() > 1 { let from = i + cut[0].len() + 6; let to = from; while to < end && html.byte(to) != '"' { to += 1 }; href = html[from..to].clone().replace("&amp;", "&").clone(); href_at = text.len() }
+                } else if tag == "</a>" {
+                    if href.starts_with("http") { let all = text.to_str() ?? ""; let label = all[std.num.min(href_at, all.len())..all.len()].trim().clone(); links.push((if label.is_empty() { href.clone() } else { label }, href.clone())) }
+                    href = ""
+                } else if tag.starts_with("<br") || tag.starts_with("</p") || tag.starts_with("</li") || tag.starts_with("</h") || tag.starts_with("</div") { brk = true }
+                i = end + 1
+            } else if b == '&' {
+                let end = i + 1
+                while end < n && end < i + 8 && html.byte(end) != ';' { end += 1 }
+                let word = if end < n && html.byte(end) == ';' { entity(html[i + 1..end]) } else { "" }
+                if word.is_empty() { text.push_byte(b); i += 1 } else { text.push_str(word); i = end + 1 }
+            } else if b == '\n' { if tagged { text.push_byte(' ') } else { brk = true }; i += 1 }
+            else { text.push_byte(b); i += 1 }
+        } else { i += 1 }
+        if brk {
+            let line = std.text.from_utf8_lossy(text.view_of()).trim().clone()
+            text.clear()
+            if !line.is_empty() {
+                for w in line.split(" ") {
+                    if !w.starts_with("https://") && !w.starts_with("http://") { continue }
+                    let u = w.clone()
+                    while u.ends_with(".") || u.ends_with(",") || u.ends_with(")") { u = u[0..u.len() - 1].clone() }
+                    let had = false
+                    for (_, x) in links { if x == u { had = true } }
+                    if !had { links.push((u.clone(), u)) }
+                }
+                out.push(NoteLine { ms: if stamp(line) is .Some((ms, _, _)) { .Some(ms) } else { .None }, text: line, links: std.mem.take(mut links) })
+            }
+            links = []
+        }
+    }
+    out
+}
+/// The first time in a line, such as "1:02:03" or "(12:30)", and where it stands.
+priv fn stamp(line: str) -> Option<(u64, u64, u64)> {
+    let i = 0u64
+    while i < line.len() {
+        if !digit(line.byte(i)) || (i > 0 && (digit(line.byte(i - 1)) || line.byte(i - 1) == ':' || line.byte(i - 1) == '/')) { i += 1; continue }
+        let at = i
+        let all: Vec<u64> = []
+        loop {
+            let .Some((x, end)) = number_at(line, at) else { break }
+            // Every group but the first has two digits.
+            if all.len() > 0 && end - at != 2 { all = []; break }
+            all.push(x)
+            at = end
+            if at + 1 < line.len() && line.byte(at) == ':' && digit(line.byte(at + 1)) && all.len() < 3 { at += 1 } else { break }
+        }
+        if (all.len() == 2 && all[1] < 60) || (all.len() == 3 && all[1] < 60 && all[2] < 60) {
+            // "7:30 pm" is a time of day.
+            let after = std.text.lower(line[at..line.len()]).trim().clone()
+            if !after.starts_with("am") && !after.starts_with("pm") && !after.starts_with("a.m") && !after.starts_with("p.m") {
+                let sec = if all.len() == 2 { all[0] * 60 + all[1] } else { all[0] * 3600 + all[1] * 60 + all[2] }
+                return .Some((sec * 1000, i, at))
+            }
+        }
+        i = std.num.max(at, i + 1)
+    }
+    .None
+}
+/// The chapters its notes give, if they make sense as such: two at least, in order, and within its length.
+pub fn stops_in(html: str, ms: u64) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    for l in note_lines(html) {
+        if stamp(l.text) is .Some((at, from, to)) {
+            if ms > 0 && at >= ms { return [] }
+            if out.len() > 0 && at <= out[out.len() - 1].ms { return [] }
+            let before = l.text[0..from]
+            let after = l.text[to..l.text.len()]
+            let name = trimmed(if trimmed(after).is_empty() { before } else { after })
+            if name.is_empty() { continue }
+            out.push(Stop { ms: at, title: name })
+        }
+    }
+    if out.len() < 2 { return [] }
+    if out[0].ms > 0 { let first: Vec<Stop> = [Stop { ms: 0, title: "Beginning" }]; for x in out { first.push(x.clone()) }; return first }
+    out
+}
+priv fn trimmed(s: str) -> str {
+    let t = s.trim().clone()
+    let go = true
+    while go && t.len() > 0 {
+        go = false
+        for x in ["(", ")", "[", "]", "-", "–", "—", ":", "•", "|", "*", " "] {
+            if t.starts_with(x) { t = t[x.len()..t.len()].clone(); go = true }
+            if t.len() > 0 && t.ends_with(x) { t = t[0..t.len() - x.len()].clone(); go = true }
+        }
+    }
+    t
+}
+/// Which of them is on at `ms`.
+pub fn stop_at(stops: Vec<Stop>, ms: u64) -> u64 {
+    let at = 0u64
+    for i in 0..stops.len() { if stops[i].ms <= ms { at = i } }
+    at
+}
+
+// --- Order ---
+
+pub fn oldest_first(series: Series, parts: Vec<Part>) -> bool {
+    if series.book || series.rules.order == 1 { return true }
+    if series.rules.order == 2 { return false }
+    is_serial(parts, series.total)
+}
+pub fn passes(p: Part, f: Filter) -> bool {
+    match f { .All => true, .Unplayed => !p.done && p.at == 0, .Going => !p.done && p.at > 0, .Done => p.done }
+}
+/// Works out which rows of the page to show, and in what order.
+pub fn SeriesPage.arrange(mut p: SeriesPage) {
+    let up = oldest_first(p.series, p.parts)
+    let keyed: Vec<(i64, u64, u64)> = []
+    let q = p.find.trim().clone()
+    for i in 0..p.parts.len() {
+        if !passes(p.parts[i], p.filter) || (!q.is_empty() && !fold_has(p.parts[i].title, q)) { continue }
+        keyed.push((p.parts[i].day, p.parts[i].no, i))
+    }
+    let book = p.series.book
+    keyed.sort_by { a, b =>
+        let (x, m, i) = a
+        let (y, n, j) = b
+        // Spotify lists the newest first, which settles those of the same day.
+        let less = if book { m < n } else if x != y { x < y } else { i > j }
+        if i == j { .Equal } else if less == up { .Less } else { .Greater }
+    }
+    let rows: Vec<Part> = []
+    for (_, _, i) in keyed { rows.push(p.parts[i].clone()) }
+    p.rows = rows
+}
+/// Puts freshly fetched parts among those known, keeping each one's place.
+pub fn merge(mut known: Vec<Part>, new: Vec<Part>) -> u64 {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..known.len() { at.put(known[i].uri.clone(), i) }
+    let added = 0u64
+    for x in new {
+        let i = at.get(x.uri) ?? known.len()
+        if i < known.len() && known[i].uri == x.uri {
+            let old = known[i].clone()
+            let y = x.clone()
+            y.at = old.at; y.done = old.done; y.heard = old.heard; y.fresh = old.fresh
+            if y.notes.is_empty() { y.notes = old.notes }
+            known[i] = y
+        } else { at.put(x.uri.clone(), known.len()); known.push(x.clone()); added += 1 }
+    }
+    added
+}
+
+/// What fits into `minutes`: what's begun first, and then whatever leaves least time over.
+pub fn fitting(all: Vec<Part>, minutes: u64, speed: f64) -> Vec<Part> {
+    let room = (minutes.to_f64() * 60_000.0 * (if speed > 0.1 { speed } else { 1.0 })).to_u64() + 60_000
+    let keyed: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        let p = all[i]
+        if p.locked || p.done || p.ms <= p.at { continue }
+        let left = p.ms - p.at
+        if left > room || left * 4 < room { continue }
+        keyed.push((room - left + if p.at > 0 { 0 } else { room / 4 }, i))
+    }
+    keyed.sort_by { a, b => let (x, _) = a; let (y, _) = b; if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    let out: Vec<Part> = []
+    for (_, i) in keyed { if out.len() < 12 { out.push(all[i].clone()) } }
+    out
+}

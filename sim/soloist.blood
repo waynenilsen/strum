@@ -111,6 +111,17 @@ priv fn Soloist.auth(d: Soloist) -> str {
 }
 priv fn thing(s: Sim, mut j: J, id: str) {
     j.obj()
+    if s.db.talks.get(id) is .Some(t) {
+        // An episode has its podcast for a parent, and no creators.
+        j.s("uri", "spotify:episode:${id}"); j.s("entity_type", "episode")
+        j.key("decorations"); j.obj()
+        named(mut j, t.name)
+        j.key("visual_identity"); j.obj(); j.key("cover"); j.arr(); j.obj(); j.s("url", "https://i.scdn.co/image/640-${t.show}"); j.s("size", "large"); j.end(); j.done(); j.end()
+        if s.db.shows.get(t.show) is .Some(w) { j.key("parent"); j.obj(); j.key("entity"); j.obj(); j.s("uri", "spotify:show:${w.id}"); j.s("entity_type", "show"); j.key("decorations"); j.obj(); named(mut j, w.name); j.end(); j.end(); j.end() }
+        j.key("playback"); j.obj(); j.n("duration_ms", t.ms); j.key("content_ratings"); j.arr(); j.done(); j.end()
+        j.end(); j.end()
+        return
+    }
     let .Some(t) = s.db.tracks.get(id) else { j.s("uri", ""); j.s("entity_type", ""); j.key("decorations"); j.obj(); j.end(); j.end(); return }
     j.s("uri", "spotify:track:${id}")
     j.s("entity_type", "track")
@@ -237,7 +248,7 @@ priv fn Soloist.obey(mut d: Soloist, mut s: Sim, text: str) -> str {
         "deactivate" => { if p.device == d.id { p.device = ""; p.playing = false; s.keep(d.user, p) } },
         "play" => {
             let body = ""
-            if c.uri is .Some(u) { body = if u.contains(":track:") { "{\"uris\":[\"${u}\"]}" } else { "{\"context_uri\":\"${u}\"}" } }
+            if c.uri is .Some(u) { body = if u.contains(":track:") || u.contains(":episode:") { "{\"uris\":[\"${u}\"]}" } else { "{\"context_uri\":\"${u}\"}" } }
             return d.act(mut s, what, "PUT", "play", "", body)
         },
         "pause" => return d.act(mut s, what, "PUT", "pause", "", ""),

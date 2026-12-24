@@ -1,0 +1,232 @@
+/// Podcasts and books in the diary, over a database in memory.
+namespace strum.diary
+
+priv fn pod(n: u64) -> strum.Series { strum.Series { uri: "spotify:show:p${n}", id: "p${n}", title: "Pod ${n}", by: "Maker ${n}", art: "http://p/${n}", total: 100 } }
+priv fn tome() -> strum.Series { strum.Series { uri: "spotify:show:b1", id: "b1", title: "The Book", by: "Ann Author", narrator: "Ned Reader", art: "http://b", book: true, total: 3 } }
+priv fn ep(of: u64, n: u64, day: i64) -> strum.Part { strum.Part { uri: "spotify:episode:p${of}e${n}", id: "p${of}e${n}", title: "Talk ${n} of ${of}", of: "spotify:show:p${of}", series: "Pod ${of}", ms: 1800000, day, notes: "Notes ${n}" } }
+priv fn ch(n: u64) -> strum.Part { strum.Part { uri: "spotify:episode:c${n}", id: "c${n}", title: "Chapter ${n}", of: "spotify:show:b1", series: "The Book", ms: 600000, no: n, book: true } }
+priv fn Diary.ask(mut d: Diary, move x: strum.Say, ms: i64) -> strum.Said needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<strum.Told> = []
+    d.take(.Say(move x), at_eve(ms), mut out)?
+    if out.len() > 0 { if out[out.len() - 1] is .Said(y) { return y.clone() } }
+    .Word("")
+}
+priv fn at_eve(ms: i64) -> When { When { ms, zone: 0 } }
+priv fn Diary.front_now(mut d: Diary, ms: i64) -> strum.Desk needs { std.sys.Fs } fails { bsqlite.Error } { if d.ask(.Front, ms)? is .Front(x) { x.clone() } else { strum.Desk {} } }
+priv fn ids(l: Vec<strum.Part>) -> str { let o = ""; for x in l { o = "${o} ${x.id}" }; o.trim().clone() }
+const TODAY: i64 = 20811
+
+test "every part keeps its own place, and it outlives the account and other listening" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Place { part: ep(1, 1, TODAY), ms: 600000 }, EVE)?
+    let _ = d.ask(.Place { part: ep(1, 2, TODAY), ms: 50000 }, EVE + 1000)?
+    let _ = d.ask(.Place { part: ch(2), ms: 90000 }, EVE + 2000)?
+    d.hear(1, 150000, false, EVE + 3000)?
+    let out: Vec<strum.Told> = []
+    d.take(.Leave, at_eve(EVE + 4000), mut out)?
+    d.take(.Erase, at_eve(EVE + 5000), mut out)?
+    if d.ask(.Part("spotify:episode:p1e1"), EVE + 6000)? is .Part(p) { assert p.at == 600000 && !p.done && p.series == "Pod 1" } else { assert false }
+    // The book first, then the last one heard.
+    assert ids(d.front_now(EVE + 7000)?.going) == "c2 p1e2 p1e1"
+    // And opened again, the last one is on.
+    if d.ask(.Begin, EVE + 8000)? is .Begin { now, back, ahead, .. } { assert (if now is .Some(p) { p.id == "c2" && p.at == 90000 } else { false }) && back == 15 && ahead == 30 } else { assert false }
+} }
+
+test "half-finished ones fade, can be put away, and return when heard" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Place { part: ep(1, 1, TODAY), ms: 600000 }, EVE - 50 * DAY)?
+    let _ = d.ask(.Place { part: ep(1, 2, TODAY), ms: 600000 }, EVE - 5 * DAY)?
+    let _ = d.ask(.Place { part: ep(1, 3, TODAY), ms: 5000 }, EVE)?
+    assert ids(d.front_now(EVE)?.going) == "p1e2"
+    let _ = d.ask(.Hide("spotify:episode:p1e2", true), EVE)?
+    assert d.front_now(EVE)?.going.is_empty()
+    let _ = d.ask(.Place { part: ep(1, 2, TODAY), ms: 610000 }, EVE)?
+    assert ids(d.front_now(EVE)?.going) == "p1e2"
+    // Into the credits, it's finished.
+    let _ = d.ask(.Place { part: ep(1, 2, TODAY), ms: 1760000 }, EVE)?
+    assert d.front_now(EVE)?.going.is_empty()
+} }
+
+test "what's heard at this hour comes first" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    for i in 1..6i64 {
+        let _ = d.ask(.Spoke { part: ep(1, 1, TODAY), ms: 1800000 }, EVE - i * DAY)?
+        let _ = d.ask(.Spoke { part: ep(2, 1, TODAY), ms: 1800000 }, EVE - i * DAY - 12 * 3600000)?
+    }
+    let _ = d.ask(.Place { part: ep(1, 2, TODAY), ms: 600000 }, EVE - 7200000)?
+    let _ = d.ask(.Place { part: ep(2, 2, TODAY), ms: 600000 }, EVE - 7000000)?
+    assert ids(d.front_now(EVE)?.going) == "p1e2 p2e2"
+    assert ids(d.front_now(EVE + 12 * 3600000)?.going) == "p2e2 p1e2"
+} }
+
+test "new episodes come into one inbox; followed only, and not from quiet ones" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Followed([pod(1), pod(2)], false), EVE)?
+    // At first, those of the last week.
+    let _ = d.ask(.Parts { series: pod(1), parts: [ep(1, 3, TODAY - 1), ep(1, 2, TODAY - 5), ep(1, 1, TODAY - 30)], checked: true }, EVE)?
+    let _ = d.ask(.Parts { series: pod(3), parts: [ep(3, 1, TODAY)], checked: true }, EVE)?
+    assert ids(d.front_now(EVE)?.inbox) == "p1e3 p1e2"
+    // Then whatever is newer; an old one turning up late isn't news.
+    let _ = d.ask(.Parts { series: pod(1), parts: [ep(1, 4, TODAY), ep(1, 3, TODAY - 1), ep(1, 0, TODAY - 200)], checked: true }, EVE)?
+    let x = d.front_now(EVE)?
+    assert ids(x.inbox) == "p1e4 p1e3 p1e2" && x.shows[0].title == "Pod 1" && x.shows[0].fresh == 3 && x.shows[0].newest == TODAY
+    // One touch of it, and it's not new.
+    let _ = d.ask(.Place { part: ep(1, 4, TODAY), ms: 1000 }, EVE)?
+    assert ids(d.front_now(EVE)?.inbox) == "p1e3 p1e2"
+    let _ = d.ask(.Rules("spotify:show:p1", strum.Rules { quiet: true, order: 1, intro: 30000 }), EVE)?
+    assert d.front_now(EVE)?.inbox.is_empty()
+    if d.ask(.Open(pod(1)), EVE)? is .Page { series, parts, .. } { assert series.rules == strum.Rules { quiet: true, order: 1, intro: 30000 } && parts.len() == 5 && series.followed } else { assert false }
+    let _ = d.ask(.Follow(pod(1), false), EVE)?
+    assert d.front_now(EVE)?.shows.len() == 1
+} }
+
+test "looking for new episodes is done seldom, and a few at a time" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Followed([pod(1), pod(2), pod(3), pod(4), pod(5), pod(6)], false), EVE)?
+    let n = [0u64, 0, 0, 0, 0]
+    for i in 0..3 { if d.ask(.Due(false), EVE + 1000)? is .Due(l) { n[i] = l.len() } }
+    if d.ask(.Due(true), EVE + 7 * 3600000)? is .Due(l) { n[3] = l.len() }
+    if d.ask(.Due(false), EVE + 7 * 3600000)? is .Due(l) { n[4] = l.len() }
+    assert n == [4u64, 2, 0, 0, 4]
+} }
+
+test "places from other devices are taken on, but never over one's own" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let theirs = ep(1, 1, TODAY)
+    theirs.their_ms = 900000
+    let over = ep(1, 2, TODAY)
+    over.their_done = true
+    let mine = ep(1, 3, TODAY)
+    mine.their_ms = 900000
+    let _ = d.ask(.Place { part: ep(1, 3, TODAY), ms: 100000 }, EVE)?
+    let _ = d.ask(.Parts { series: pod(1), parts: [theirs, over, mine], checked: true }, EVE)?
+    if d.ask(.Open(pod(1)), EVE)? is .Page { parts, .. } { for p in parts { match p.id { "p1e1" => assert p.at == 900000, "p1e2" => assert p.done, _ => assert p.at == 100000 } } }
+} }
+
+test "marking played: one, all, and everything before" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Parts { series: pod(1), parts: [ep(1, 3, TODAY), ep(1, 2, TODAY - 7), ep(1, 1, TODAY - 14)], checked: true }, EVE)?
+    let _ = d.ask(.Older("spotify:episode:p1e3"), EVE)?
+    let done = ""
+    if d.ask(.Open(pod(1)), EVE)? is .Page { parts, .. } { for p in parts { if p.done { done = "${done}${p.id} " } } }
+    assert done == "p1e2 p1e1 "
+    // What follows an episode is the newest that's not been heard.
+    if d.ask(.Next("spotify:episode:p1e2"), EVE)? is .Next(_, p) { assert (if p is .Some(x) { x.id == "p1e3" } else { false }) } else { assert false }
+    let _ = d.ask(.AllDone("spotify:show:p1", true), EVE)?
+    if d.ask(.Next("spotify:episode:p1e2"), EVE)? is .Next(_, p) { assert p is .None }
+    let _ = d.ask(.AllDone("spotify:show:p1", false), EVE)?
+    if d.ask(.Open(pod(1)), EVE)? is .Page { parts, .. } { for p in parts { assert !p.done } }
+} }
+
+test "a book: how much is left, the next chapter, and the end" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Followed([tome()], true), EVE)?
+    let _ = d.ask(.Parts { series: tome(), parts: [ch(1), ch(2), ch(3)], checked: true }, EVE)?
+    let _ = d.ask(.Done(["spotify:episode:c1"], true), EVE)?
+    let _ = d.ask(.Place { part: ch(2), ms: 300000 }, EVE)?
+    let b = d.front_now(EVE)?.books[0].clone()
+    assert b.ms == 1800000 && b.left == 900000 && b.reading() is .Now && b.narrator == "Ned Reader"
+    // A finished chapter leaves the book at the next.
+    let _ = d.ask(.Done(["spotify:episode:c2"], true), EVE)?
+    let x = d.front_now(EVE)?
+    assert ids(x.going) == "c3"
+    let _ = d.ask(.Spoke { part: ch(3), ms: 600000 }, EVE)?
+    let _ = d.ask(.Done(["spotify:episode:c3"], true), EVE)?
+    let y = d.front_now(EVE)?
+    assert y.going.is_empty() && y.books[0].reading() is .Done
+    if d.ask(.Stats(.Week), EVE)? is .Stats(s) { assert s.books == 600000 && s.podcasts == 0 && s.finished.len() == 1 } else { assert false }
+    if d.ask(.Open(tome()), EVE)? is .Page { pace, .. } { assert pace == 600000 }
+} }
+
+test "speech never touches the songs' charts" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    d.hear(1, 150000, false, EVE)?
+    for i in 0..5i64 { let _ = d.ask(.Spoke { part: ep(1, 1, TODAY), ms: 1800000 }, EVE + i)? }
+    assert d.list("strum:most", EVE)? == "Song 1"
+    let s = d.stats(.Week, at_eve(EVE))?
+    assert s.plays == 1 && s.ms == 150000
+    if d.ask(.Stats(.Week), EVE)? is .Stats(x) { assert x.podcasts == 9000000 && x.shows[0].key == "Pod 1" }
+} }
+
+test "bookmarks: kept, noted, and given out as text" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let id = 0i64
+    if d.ask(.Mark(ep(1, 1, TODAY), 754000), EVE)? is .Marked(m) { id = m.id }
+    let _ = d.ask(.MarkNote(id, "the good part"), EVE)?
+    let _ = d.ask(.Mark(ep(1, 1, TODAY), 60000), EVE)?
+    let _ = d.ask(.Mark(ep(2, 1, TODAY), 1000), EVE)?
+    if d.ask(.Marks("spotify:show:p1"), EVE)? is .Marks(_, l) { assert l.len() == 2 && l[0].ms == 60000 && l[1].note == "the good part" } else { assert false }
+    let (name, words) = d.export("spotify:show:p1")?
+    assert name == "Bookmarks in Pod 1.txt"
+    assert words == "Pod 1\n\n  Talk 1 of 1\n    1:00\n        https://open.spotify.com/episode/p1e1?t=60\n    12:34  the good part\n        https://open.spotify.com/episode/p1e1?t=754\n"
+    let _ = d.ask(.Unmark(id), EVE)?
+    if d.ask(.Marks(""), EVE)? is .Marks(_, l) { assert l.len() == 2 }
+} }
+
+test "recent places are listed, those close together once" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    for (i, ms) in [(1i64, 100000u64), (2, 105000), (3, 900000), (4, 20000)] { let _ = d.ask(.Spot { part: ep(1, 1, TODAY), ms }, EVE + i * 1000)? }
+    if d.ask(.Spots("spotify:episode:p1e1"), EVE)? is .Spots(_, l) { assert l.len() == 3 && l[0].ms == 20000 && l[1].ms == 900000 && l[2].ms == 105000 } else { assert false }
+} }
+
+test "the morning after, and the usual hour for sleep" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    for i in 1..4i64 { let _ = d.ask(.Slept("spotify:episode:p1e1", 300000), EVE - i * DAY)? }
+    let _ = d.ask(.Place { part: ep(1, 1, TODAY), ms: 300000 }, EVE)?
+    let _ = d.ask(.Slept("spotify:episode:p1e1", 300000), EVE)?
+    let _ = d.ask(.Place { part: ep(1, 1, TODAY), ms: 1500000 }, EVE + 1200000)?
+    let x = d.front_now(EVE + 1800000)?
+    assert x.bed >= 3 && x.woke is .None
+    let y = d.front_now(EVE + 11 * 3600000)?
+    assert y.bed == 0 && (if y.woke is .Some(p) { p.at == 300000 } else { false })
+    let _ = d.ask(.Woke, EVE + 11 * 3600000)?
+    assert d.front_now(EVE + 11 * 3600000)?.woke is .None
+} }
+
+test "found by half a name, heard ones first" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Followed([pod(1), pod(2)], false), EVE)?
+    let _ = d.ask(.Followed([tome()], true), EVE)?
+    let _ = d.ask(.Parts { series: pod(1), parts: [ep(1, 1, TODAY), ep(1, 2, TODAY - 9)], checked: true }, EVE)?
+    let _ = d.ask(.Place { part: ep(1, 2, TODAY - 9), ms: 700000 }, EVE)?
+    if d.ask(.Find(7, "talk pod"), EVE)? is .Found(no, _, parts) { assert no == 7 && ids(parts) == "p1e2 p1e1" } else { assert false }
+    if d.ask(.Find(8, "reader"), EVE)? is .Found(_, series, _) { assert series.len() == 1 && series[0].book }
+    if d.ask(.Find(9, "100%"), EVE)? is .Found(_, series, parts) { assert series.is_empty() && parts.is_empty() }
+} }
+
+test "queue and settings are there the next time" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.ask(.Queue([ep(1, 1, TODAY), ep(1, 2, TODAY)]), EVE)?
+    let _ = d.ask(.Place { part: ep(1, 2, TODAY), ms: 200000 }, EVE)?
+    let _ = d.ask(.Set("ahead", "45"), EVE)?
+    if d.ask(.Begin, EVE)? is .Begin { queue, ahead, .. } { assert ids(queue) == "p1e1 p1e2" && queue[1].at == 200000 && ahead == 45 } else { assert false }
+} }
+
+test "podcasts and books in an imported history count, once" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let text = "[{\"ts\":\"2026-11-02T08:00:00Z\",\"ms_played\":1700000,\"episode_name\":\"Old Talk\",\"episode_show_name\":\"Pod 1\",\"spotify_episode_uri\":\"spotify:episode:old\",\"reason_end\":\"trackdone\"},{\"ts\":\"2026-11-03T08:00:00Z\",\"ms_played\":500000,\"audiobook_title\":\"The Book\",\"audiobook_uri\":\"spotify:show:b1\",\"audiobook_chapter_uri\":\"spotify:episode:c1\",\"audiobook_chapter_title\":\"Chapter 1\"}]"
+    for again in [false, true] {
+        let m = Import.open("StreamingHistory0.json", raw(text)) ?? Import {}
+        while d.bring(mut m, at_eve(EVE))? {}
+        assert "${m.took} ${m.left}" == if again { "0 2" } else { "2 0" }
+    }
+    // Following the podcast later finds the same one.
+    let _ = d.ask(.Followed([pod(1)], false), EVE)?
+    if d.ask(.Find(1, "old talk"), EVE)? is .Found(_, _, parts) { assert parts.len() == 1 && parts[0].of == "spotify:show:p1" && parts[0].done } else { assert false }
+    if d.ask(.Stats(.Year), EVE)? is .Stats(x) { assert x.podcasts == 1700000 && x.books == 500000 }
+} }

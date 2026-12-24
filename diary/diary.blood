@@ -60,6 +60,7 @@ priv fn settle(move db: bsqlite.Database) -> Diary needs { std.sys.Fs } fails { 
     let _ = d.db.exec("PRAGMA journal_mode=WAL")?
     let _ = d.db.exec("PRAGMA synchronous=NORMAL")?
     let _ = d.db.exec(TABLES)?
+    let _ = d.db.exec(SPOKEN)?
     move d
 }
 pub fn Diary.close(move d: Diary) needs { std.sys.Fs } { let Diary { db, .. } = move d; bsqlite.Database.close(move db) }
@@ -204,15 +205,20 @@ priv fn Diary.write(mut d: Diary, note: strum.Note, w: When, mut out: Vec<strum.
         .Saver(on) => d.keep("saver", if on { "1" } else { "" })?
         .Import => {}
         .Erase => {
-            for x in ["play", "day", "kin", "habit", "speaker"] { let _ = d.db.exec("DELETE FROM ${x}")? }
+            for x in ["play", "day", "kin", "habit", "speaker", "spoken", "told", "spot"] { let _ = d.db.exec("DELETE FROM ${x}")? }
             let _ = d.db.exec("UPDATE song SET plays = 0, skips = 0, run = 0, time = 0, first = 0, last = 0, heat = 0, hot = 0")?
             let _ = d.db.exec("UPDATE card SET uses = 0, heat = 0")?
+            // How much was listened to is forgotten; where one is in a book is not.
+            let _ = d.db.exec("UPDATE series SET heat = 0")?
+            let _ = d.db.exec("UPDATE part SET time = 0")?
             d.last = 0
             out.push(d.front(w)?)
         }
         .Leave => {
             let _ = d.db.exec("DELETE FROM list; DELETE FROM kept WHERE key IN ('moment', 'shelves')")?
             let _ = d.db.exec("UPDATE song SET saved = 0")?
+            // Places in podcasts and books outlive the account's stay.
+            let _ = d.db.exec("UPDATE series SET followed = 0; UPDATE part SET fresh = 0")?
         }
         .Begin => {
             let moment = moment_from(d.kept("moment")?)
@@ -234,6 +240,7 @@ priv fn Diary.write(mut d: Diary, note: strum.Note, w: When, mut out: Vec<strum.
             out.push(.About(strum.About { song: song.clone(), fact: if all.len() > 0 { all[0].clone() } else { strum.Fact { uri: song.uri.clone() } }, kin }))
         }
         .Stats(span) => out.push(.Stats(d.stats(span, w)?))
+        .Say(x) => d.say(x, w, mut out)?
     }
 }
 

@@ -15,6 +15,14 @@ namespace strum.diary
     artistName: Option<str>
     trackName: Option<str>
     msPlayed: Option<u64>
+    episode_name: Option<str>
+    episode_show_name: Option<str>
+    spotify_episode_uri: Option<str>
+    audiobook_title: Option<str>
+    audiobook_uri: Option<str>
+    audiobook_chapter_uri: Option<str>
+    audiobook_chapter_title: Option<str>
+    reason_end: Option<str>
 }
 
 pub struct Import {
@@ -131,6 +139,16 @@ priv fn Diary.old_play(mut d: Diary, mut m: Import, mut gains: Map<i64, Gain>, o
     let at = moment_of(words(o.ts, o.endTime))
     let ms = o.ms_played ?? o.msPlayed ?? 0
     let uri = words(o.spotify_track_uri, .None)
+    // Podcasts and books are in there too, under names of their own.
+    let (episode, chapter) = (words(o.spotify_episode_uri, .None), words(o.audiobook_chapter_uri, .None))
+    if at > 0 && at <= w.ms && ms >= 1000 && (!episode.is_empty() || !chapter.is_empty()) {
+        let book = !chapter.is_empty()
+        let of = words(o.audiobook_uri, .None).split(":")
+        let p = strum.Part { uri: if book { chapter } else { episode }, title: if book { words(o.audiobook_chapter_title, .None) } else { words(o.episode_name, .None) }, series: if book { words(o.audiobook_title, .None) } else { words(o.episode_show_name, .None) }, of: if book && of.len() == 3 { "spotify:show:${of[2]}" } else { "" }, book }
+        p.id = p.uri.split(":")[p.uri.split(":").len() - 1].clone()
+        if d.old_spoken(move p, at, ms, words(o.reason_end, .None) == "trackdone", w)? { m.took += 1; m.first = if m.first == 0 { at } else { std.num.min(m.first, at) }; m.last = std.num.max(m.last, at) } else { m.left += 1 }
+        return
+    }
     if title.is_empty() || at == 0 || at > w.ms || ms < 1000 { m.left += 1; return }
     if uri.is_empty() {
         // The short kind only has names. They can be placed if the song is known from elsewhere.

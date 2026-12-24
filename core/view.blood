@@ -16,10 +16,10 @@ fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 /// One line, cut with an ellipsis when it's too long.
 fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color) {
     let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) })
-    v.text_box(key, text, .Fill, .Fixed(pt * 1.36), st)
+    v.text_box(key, text, .Fill, .Fixed(pt * 1.36 * v.larger), st)
 }
 
-priv fn prose(mut v: ui.View<Msg>, key: str, text: str, pt: f32, ink: ui.Color) {
+fn prose(mut v: ui.View<Msg>, key: str, text: str, pt: f32, ink: ui.Color) {
     let st = v.style(ui.Style { font: ui.Font.sized(pt, ui.FACE_REGULAR), color: .Some(ink) })
     v.text_box(key, text, .Fill, .Hug, st)
 }
@@ -30,7 +30,7 @@ const TAP_PT: f32 = 10.0
 /// Makes the last control answer both a tap and a sideways drag. Blood starts a drag as soon as a
 /// control that takes them is pressed, and then drops its click, so a drag that went nowhere is the tap.
 /// `on_click` still serves the keyboard and assistive tools.
-priv fn tap_or_swipe(mut v: ui.View<Msg>, tap: Msg, during: |f32| -> Msg, done: |f32| -> Msg) {
+fn tap_or_swipe(mut v: ui.View<Msg>, tap: Msg, during: |f32| -> Msg, done: |f32| -> Msg) {
     v.on_click(tap.clone())
     v.on_drag { ev =>
         let away = ev.dx > TAP_PT || ev.dx < 0.0 - TAP_PT || ev.dy > TAP_PT || ev.dy < 0.0 - TAP_PT
@@ -99,7 +99,7 @@ fn State.about_row(s: State, song: Song) -> str {
     if f.never { "${song.artist} · always skipped" } else if f.plays > 0 { "${song.artist} · ${f.plays} ${if f.plays == 1 { "play" } else { "plays" }}" } else { song.artist.clone() }
 }
 
-priv fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+fn heading(mut v: ui.View<Msg>, key: str, text: str) {
     v.row(key, ui.Box { pad: ui.Insets { left: 20.0, top: 22.0, right: 20.0, bottom: 10.0 } }) { mut v =>
         say(mut v, "t", text, 20.0, ui.FACE_SEMIBOLD, rgb(INK))
     }
@@ -135,7 +135,7 @@ priv fn shelf(mut v: ui.View<Msg>, s: State, key: str, which: Shelf, w: f32) {
 }
 
 /// A labelled button. The main one on a screen is `bright`.
-priv fn pill(mut v: ui.View<Msg>, key: str, label: str, bright: bool, move msg: Msg) {
+fn pill(mut v: ui.View<Msg>, key: str, label: str, bright: bool, move msg: Msg) {
     let st = v.style(ui.Style { bg: .Some(if bright { rgb(ACCENT) } else { rgb(RAISED) }), pressed_opacity: .Some(0.7), corners: .Capsule })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(if bright { 54.0 } else { 48.0 }), align: .Center, pad: ui.Insets.xy(if bright { 30.0 } else { 22.0 }, 0.0), style: st }) { mut v =>
         v.text("t", label, v.style(ui.Style { font: ui.Font.sized(if bright { 17.0 } else { 15.0 }, ui.FACE_MEDIUM), color: .Some(if bright { rgb(BG) } else { rgb(INK) }) }))
@@ -144,7 +144,7 @@ priv fn pill(mut v: ui.View<Msg>, key: str, label: str, bright: bool, move msg: 
     v.describe(0, label)
 }
 
-priv fn note(mut v: ui.View<Msg>, key: str, title: str, more: str) {
+fn note(mut v: ui.View<Msg>, key: str, title: str, more: str) {
     v.col(key, ui.Box { gap: 6.0, pad: ui.Insets.xy(20.0, 40.0) }) { mut v =>
         say(mut v, "t", title, 17.0, ui.FACE_MEDIUM, rgb(INK))
         if !more.is_empty() { prose(mut v, "m", more, 14.0, rgb(DIM)) }
@@ -199,7 +199,7 @@ priv fn guess(mut v: ui.View<Msg>, s: State) {
 }
 
 /// Choices side by side, one of them on.
-priv fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let st = v.style(ui.Style { bg: .Some(if on { rgb(INK) } else { rgb(RAISED) }), pressed_opacity: .Some(0.7), corners: .Capsule })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
         v.row("c", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
@@ -217,7 +217,7 @@ priv fn songs(mut v: ui.View<Msg>, s: State, key: str, l: List) {
     if shown < all.len() || (l is .Saved && s.more_saved) { v.row("morewrap", ui.Box { pad: ui.Insets.xy(20.0, 16.0) }) { mut v => pill(mut v, "more", "Show more songs", false, .More) } }
 }
 
-priv fn title(mut v: ui.View<Msg>, text: str) {
+fn title(mut v: ui.View<Msg>, text: str) {
     v.row("title", ui.Box { pad: ui.Insets { left: 20.0, top: 18.0, right: 20.0, bottom: 4.0 } }) { mut v =>
         say(mut v, "t", text, 30.0, ui.FACE_BOLD, rgb(INK))
     }
@@ -250,6 +250,7 @@ priv fn home(mut v: ui.View<Msg>, s: State, w: f32) {
         v.row("demo", ui.Box { pad: ui.Insets.xy(20.0, 0.0) }) { mut v => prose(mut v, "t", "A demo with a made-up library. There’s no sound.", 14.0, rgb(DIM)) }
     }
     cut(mut v, s)
+    talk_home(mut v, s, w)
     guess(mut v, s)
     if s.mine.front.len() > 0 { tiles(mut v, s, "front", .Front, w, 8) }
     if s.mine.smart.len() > 0 { heading(mut v, "h0", "From your listening"); tiles(mut v, s, "smart", .Smart, w, 8) }
@@ -259,7 +260,7 @@ priv fn home(mut v: ui.View<Msg>, s: State, w: f32) {
 }
 
 /// Text being typed, on the ground of the box around it. The hint in an empty field is dim.
-priv fn typing(pt: f32, empty: bool) -> ui.Style {
+fn typing(pt: f32, empty: bool) -> ui.Style {
     ui.Style { font: ui.Font.sized(pt, ui.FACE_REGULAR), color: .Some(if empty { rgb(DIM) } else { rgb(INK) }), caret_ink: .Some(rgb(ACCENT)), bg: .Some(rgb(RAISED)), pad: ui.Insets.xy(0.0, (50.0 - pt * 1.36) / 2.0) }
 }
 
@@ -270,24 +271,25 @@ priv fn search(mut v: ui.View<Msg>, s: State, w: f32) {
         v.row("field", ui.Box { h: .Fixed(54.0), gap: 10.0, align: .Center, style: box }) { mut v =>
             icon(mut v, "i", .Search, 22.0, rgb(DIM))
             let st = v.style(typing(17.0, s.query.is_empty()))
-            v.field("q", "Songs, albums and playlists", s.query, ui.FieldSpec { h: .Fixed(50.0), style: st }) { move q => .Query(move q) }
+            v.field("q", "Songs, podcasts and books", s.query, ui.FieldSpec { h: .Fixed(50.0), style: st }) { move q => .Query(move q) }
             if !s.query.is_empty() { round(mut v, "x", "Clear the search", .Close, 48.0, 18.0, rgb(DIM), .None, .Clear) }
         }
     }
-    let here = s.mine.near.len() > 0 || s.mine.near_cards.len() > 0
-    if here { heading(mut v, "hn", "You know these"); songs(mut v, s, "near", .Near); tiles(mut v, s, "nearcards", .NearCards, w, 4) }
+    let here = s.mine.near.len() > 0 || s.mine.near_cards.len() > 0 || s.talk.near.len() > 0 || s.talk.near_series.len() > 0
+    if here { heading(mut v, "hn", "You know these"); songs(mut v, s, "near", .Near); tiles(mut v, s, "nearcards", .NearCards, w, 4); talk_near(mut v, s) }
     if s.query.trim().is_empty() {
-        note(mut v, "hint", "Find something to play", "Type a song, an artist or an album.")
+        note(mut v, "hint", "Find something to play", "Type a song, a podcast, a book, or a bit of an episode you once heard.")
     } else if s.search_cut {
         v.col("cut", ui.Box { gap: 14.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
             prose(mut v, "t", "Can’t reach Spotify", 16.0, rgb(INK))
             pill(mut v, "again", "Try again", false, .Retry)
         }
-    } else if s.searched && s.found.is_empty() && s.found_cards.is_empty() && !here {
+    } else if s.searched && s.found.is_empty() && s.found_cards.is_empty() && s.talk.found.is_empty() && s.talk.found_shows.is_empty() && s.talk.found_books.is_empty() && !here {
         note(mut v, "none", "Nothing for “${s.query.trim()}”", "Check the spelling, or try fewer words.")
     }
     if here && s.found.len() > 0 { heading(mut v, "hs", "On Spotify") }
     songs(mut v, s, "found", .Found)
+    talk_found_view(mut v, s)
     if s.found_cards.len() > 0 { heading(mut v, "h", "Albums and playlists"); shelf(mut v, s, "cards", .FoundCards, w) }
 }
 
@@ -299,6 +301,13 @@ priv fn library(mut v: ui.View<Msg>, s: State, w: f32) {
         v.spacer("end", .Fixed(8.0), .Fixed(1.0))
     }
     cut(mut v, s)
+    v.row("kinds", ui.Box { gap: 8.0, pad: ui.Insets { left: 20.0, top: 8.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+        chip(mut v, "music", "Music", s.talk.section is .Music, .Do(.Section(.Music)))
+        chip(mut v, "pods", "Podcasts", s.talk.section is .Podcasts, .Do(.Section(.Podcasts)))
+        chip(mut v, "books", "Books", s.talk.section is .Books, .Do(.Section(.Books)))
+    }
+    if s.talk.section is .Podcasts { podcasts(mut v, s); return }
+    if s.talk.section is .Books { books(mut v, s); return }
     if !s.mine.trouble.is_empty() { v.row("trouble", ui.Box { pad: ui.Insets.xy(20.0, 8.0) }) { mut v => prose(mut v, "t", s.mine.trouble, 14.0, rgb(ACCENT)) } }
     let mine = s.mine.on || s.demo
     if mine {
@@ -353,12 +362,12 @@ priv fn tab(mut v: ui.View<Msg>, s: State, key: str, label: str, which: Icon, to
     v.describe(0, label)
 }
 
-priv fn swipe_of(s: State, g: Grip) -> f32 {
+fn swipe_of(s: State, g: Grip) -> f32 {
     if s.swipe is .Some((which, dx)) { if which == g { return dx } }
     0.0
 }
 
-priv fn tint(s: State) -> ui.Color {
+fn tint(s: State) -> ui.Color {
     if s.song is .Some(x) { if s.cover_of(x.art, SMALL) is .Some(c) { return c.tint } }
     rgb(0x3a3645)
 }
@@ -375,13 +384,14 @@ priv fn mini(mut v: ui.View<Msg>, s: State, song: Song, w: f32) {
                     cover(mut v, "art", s, song.art, 46.0, 9.0)
                     v.col("words", ui.Box { gap: 2.0 }) { mut v =>
                         say(mut v, "t", song.title, 15.0, ui.FACE_SEMIBOLD, rgb(INK))
-                        say(mut v, "a", if dx <= 0.0 - SKIP_PT { "Let go for the next song" } else if dx >= SKIP_PT { "Let go to go back" } else { song.artist }, 13.0, ui.FACE_REGULAR, ui.Color.from_rgb(INK, 0.78))
+                        let taps = s.tap_word()
+                        say(mut v, "a", if !taps.is_empty() { taps } else if dx <= 0.0 - SKIP_PT && is_talk(song.uri) { "Let go to skip ahead" } else if dx <= 0.0 - SKIP_PT { "Let go for the next song" } else if dx >= SKIP_PT { "Let go to go back" } else { song.artist.clone() }, 13.0, ui.FACE_REGULAR, ui.Color.from_rgb(INK, 0.78))
                     }
                 }
                 tap_or_swipe(mut v, .Player(true), { dx => .Swipe(.Mini, dx) }, { dx => .Swiped(.Mini, dx) })
                 v.describe(0, "Open the player")
                 round(mut v, "play", if s.playing { "Pause" } else { "Play" }, if s.playing { .Pause } else { .Play }, 52.0, 27.0, rgb(INK), .None, .Toggle)
-                round(mut v, "next", "Next song", .Next, 52.0, 25.0, rgb(INK), .None, .Next)
+                if is_talk(song.uri) { hop_key(mut v, s, "next", true, 52.0, 29.0, .None) } else { round(mut v, "next", "Next song", .Next, 52.0, 25.0, rgb(INK), .None, .Next) }
             }
             let done = if song.ms > 0 { s.position().to_f32() / song.ms.to_f32() } else { 0.0 }
             v.rect("bar", ui.Box { w: .Fixed((w - 16.0) * done), h: .Fixed(3.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.85)) }) })
@@ -390,7 +400,7 @@ priv fn mini(mut v: ui.View<Msg>, s: State, song: Song, w: f32) {
 }
 
 /// A slider 48 points tall to the finger however thin it looks.
-priv fn slider(mut v: ui.View<Msg>, key: str, label: str, at: f32, w: f32, held: bool, move_to: |f32| -> Msg, drop: |f32| -> Msg) {
+fn slider(mut v: ui.View<Msg>, key: str, label: str, at: f32, w: f32, held: bool, move_to: |f32| -> Msg, drop: |f32| -> Msg) {
     let thick: f32 = if held { 10.0 } else { 6.0 }
     v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(48.0), justify: .Center }) { mut v =>
         let rail = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.22)), corners: .Capsule, clip_children: true })
@@ -406,17 +416,21 @@ priv fn slider(mut v: ui.View<Msg>, key: str, label: str, at: f32, w: f32, held:
     v.describe(0, label)
 }
 
-priv fn player_top(mut v: ui.View<Msg>, song: Song) {
+fn player_top(mut v: ui.View<Msg>, song: Song) {
     v.row("top", ui.Box { h: .Fixed(56.0), align: .Center }) { mut v =>
         round(mut v, "down", "Close the player", .Down, 52.0, 28.0, rgb(INK), .None, .Player(false))
         let mid = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ui.Color.from_rgb(INK, 0.8)), text_align: .Some(.Center) })
-        v.text_box("from", song.album, .Fill, .Fixed(20.0), mid)
+        if is_talk(song.uri) {
+            v.row("of", ui.Box { h: .Fixed(48.0), align: .Center, style: v.style(ui.Style { pressed_opacity: .Some(0.6) }) }) { mut v => v.text_box("from", plain_title(song.album), .Fill, .Fixed(20.0), mid) }
+            v.on_click(.Do(.OpenNow))
+            v.describe(0, "Open ${song.album}")
+        } else { v.text_box("from", song.album, .Fill, .Fixed(20.0), mid) }
         round(mut v, "queue", "What plays next", .Queue, 52.0, 25.0, rgb(INK), .None, .Sheet(.Queue))
     }
 }
 
 /// The large cover: swiped aside, it changes the song.
-priv fn player_cover(mut v: ui.View<Msg>, s: State, song: Song, side: f32) {
+fn player_cover(mut v: ui.View<Msg>, s: State, song: Song, side: f32) {
     let dx = swipe_of(s, .Cover)
     let far = if dx < 0.0 { 0.0 - dx } else { dx }
     let shrink = if far > 120.0 { 24.0 } else { far * 0.2 }
@@ -428,11 +442,12 @@ priv fn player_cover(mut v: ui.View<Msg>, s: State, song: Song, side: f32) {
         .End => .Some(Msg.Swiped(.Cover, ev.dx))
         .Cancel => .Some(Msg.Swiped(.Cover, 0.0))
     } }
-    v.describe(0, "Cover: swipe to change song")
+    v.describe(0, if is_talk(song.uri) { "Cover: swipe to skip back or ahead" } else { "Cover: swipe to change song" })
 }
 
 /// Everything under the cover, or beside it when the window is short. 48 points taller with `roomy`.
 priv fn player_controls(mut v: ui.View<Msg>, s: State, song: Song, w: f32, roomy: bool) {
+    if is_talk(song.uri) { talk_controls(mut v, s, song, w, roomy); return }
     v.row("words", ui.Box { h: .Fixed(64.0), align: .Center }) { mut v =>
         v.col("w", ui.Box { gap: 4.0 }) { mut v =>
             say(mut v, "t", song.title, if roomy { 24.0 } else { 20.0 }, ui.FACE_BOLD, rgb(INK))
@@ -494,7 +509,8 @@ priv fn player(mut v: ui.View<Msg>, s: State, song: Song, w: f32, h: f32) {
         }
     } else {
         let col = least(inner, 520.0)
-        let side = least(col, if h - 440.0 < 96.0 { 96.0 } else { h - 440.0 })
+        let room = h - 440.0 - if is_talk(song.uri) { 56.0 + sleep_tall(s) } else { 0.0 }
+        let side = least(col, if room < 96.0 { 96.0 } else { room })
         v.col("player", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: pad, top: 10.0, right: pad, bottom: 14.0 }, style: st }) { mut v =>
             v.col("head", ui.Box { w: .Fixed(col) }) { mut v => player_top(mut v, song) }
             v.space()
@@ -516,20 +532,25 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
         // Speakers scroll once there are more than the window has room for.
         let want = 146.0 + 60.0 * s.speakers.len().to_f32()
         let tall = match s.sheet {
-            .Queue => h * 0.8
+            .Queue | .Part | .Chapters | .Marks => h * 0.85
+            .Write | .Rules | .Spots | .Fit | .Listening => least(talk_tall(s), h - 40.0)
             .Stats => least(h - 40.0, 800.0)
             .About => { let n = std.num.min(s.mine.kin.len(), 8).to_f32(); least(h - 40.0, 480.0 + if n > 0.0 { 58.0 + 62.0 * n } else { 0.0 }) }
             .Shuffle => least(68.0 + 72.0 * 3.0 + 12.0, h - 40.0)
-            .More => least(68.0 + 72.0 * (if s.mine.on || s.demo { 5.0 } else { 2.0 }) + 12.0, h - 40.0)
+            .More => least(68.0 + 72.0 * (if s.mine.on || s.demo { 6.0 } else { 3.0 }) + 12.0, h - 40.0)
             .Sleep => least(68.0 + 58.0 * (if s.mine.sleep is .Off { 5.0 } else { 6.0 }) + 12.0, h - 40.0)
             _ => least(want, h - 40.0)
         }
         v.col("card", ui.Box { w: .Fixed(cw), h: .Fixed(tall), style: card }) { mut v =>
             v.row("top", ui.Box { h: .Fixed(68.0), align: .Center, pad: ui.Insets { left: 22.0, top: 4.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-                say(mut v, "t", match s.sheet { .Queue => "Playing next", .Shuffle => "Shuffle", .Sleep => if s.mine.sleep is .Off { "Sleep timer" } else { "Sleep timer: ${s.sleep_word()}" }, .About => "This song", .Stats => "Your listening", .More => "Strum", _ => "Speakers" }, 20.0, ui.FACE_SEMIBOLD, rgb(INK))
+                say(mut v, "t", match s.sheet { .Queue => "Playing next", .Part | .Chapters | .Marks | .Write | .Rules | .Spots | .Fit | .Listening => sheet_name(s), .Shuffle => "Shuffle", .Sleep => if s.mine.sleep is .Off { "Sleep timer" } else { "Sleep timer: ${s.sleep_word()}" }, .About => "This song", .Stats => "Your listening", .More => "Strum", _ => "Speakers" }, 20.0, ui.FACE_SEMIBOLD, rgb(INK))
                 round(mut v, "x", "Close", .Close, 52.0, 21.0, rgb(DIM), .None, .Sheet(.None))
             }
-            if s.sheet is .Queue {
+            if s.sheet is .Queue && is_talk(s.lead()) {
+                v.scroll("talks", ui.Box { h: .Fill }) { mut v => talk_queue(mut v, s) }
+            } else if s.sheet is .Part || s.sheet is .Chapters || s.sheet is .Marks || s.sheet is .Write || s.sheet is .Rules || s.sheet is .Spots || s.sheet is .Fit || s.sheet is .Listening {
+                v.scroll("talk", ui.Box { h: .Fill }) { mut v => talk_sheet(mut v, s) }
+            } else if s.sheet is .Queue {
                 v.scroll("list", ui.Box { h: .Fill }) { mut v =>
                     if s.queue.is_empty() { note(mut v, "none", "Nothing queued", "Drag a song to the right to play it next.") }
                     for i in 0..std.num.min(s.queue.len(), ROWS) {
@@ -554,13 +575,14 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
                         choice(mut v, "import", "Bring in your Spotify history", if s.mine.import_note.is_empty() { "Ask at spotify.com/account/privacy, save it in Downloads" } else { s.mine.import_note }, .Import)
                         choice(mut v, "saver", if s.mine.saver { "Saving data: on" } else { "Saving data: off" }, "Smaller sound, and no covers fetched ahead", .Saver)
                     }
+                    choice(mut v, "talk", "Podcasts, books and text size", "How far the buttons skip, and larger text", .Sheet(.Listening))
                     choice(mut v, "car", if s.car_open { "Close the car screen" } else { "Open the car screen" }, "A window of its own, with large buttons", .Show(.Car, !s.car_open))
                     if !s.demo { choice(mut v, "out", "Sign out of Spotify", "What you’ve played stays on this device", .SignOut) }
                 }
             } else if s.sheet is .Sleep {
                 v.scroll("times", ui.Box { h: .Fill }) { mut v =>
                     for m in [15u64, 30, 45, 60] { line(mut v, "m${m}", "In ${m} minutes", .SleepIn(m)) }
-                    line(mut v, "song", "After this song", .SleepSong)
+                    line(mut v, "song", if is_talk(s.lead()) { "At the end of this ${part_kind(s)}" } else { "After this song" }, .SleepSong)
                     if !(s.mine.sleep is .Off) { line(mut v, "off", "Turn it off", .SleepOff) }
                 }
             } else if s.sheet is .About {
@@ -589,7 +611,7 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
 }
 
 /// A way to shuffle, with what it does.
-priv fn choice(mut v: ui.View<Msg>, key: str, name: str, more: str, move msg: Msg) {
+fn choice(mut v: ui.View<Msg>, key: str, name: str, more: str, move msg: Msg) {
     v.col(key, ui.Box { h: .Fixed(72.0), gap: 3.0, justify: .Center, pad: ui.Insets.xy(22.0, 0.0), style: v.style(ui.Style { pressed_bg: .Some(rgb(LINE)) }) }) { mut v =>
         say(mut v, "t", name, 16.5, ui.FACE_MEDIUM, rgb(INK))
         say(mut v, "s", more, 13.5, ui.FACE_REGULAR, rgb(DIM))
@@ -597,7 +619,7 @@ priv fn choice(mut v: ui.View<Msg>, key: str, name: str, more: str, move msg: Ms
     v.on_click(move msg)
     v.describe(0, name)
 }
-priv fn line(mut v: ui.View<Msg>, key: str, name: str, move msg: Msg) {
+fn line(mut v: ui.View<Msg>, key: str, name: str, move msg: Msg) {
     v.row(key, ui.Box { h: .Fixed(58.0), align: .Center, pad: ui.Insets.xy(22.0, 0.0), style: v.style(ui.Style { pressed_bg: .Some(rgb(LINE)) }) }) { mut v => say(mut v, "t", name, 16.5, ui.FACE_MEDIUM, rgb(INK)) }
     v.on_click(move msg)
     v.describe(0, name)
@@ -606,7 +628,7 @@ priv fn line(mut v: ui.View<Msg>, key: str, name: str, move msg: Msg) {
 /// "3 h 20 min", or "45 min".
 pub fn length(ms: u64) -> str {
     let min = ms / 60000
-    if min < 60 { "${min} min" } else if min < 6000 { "${min / 60} h ${min % 60} min" } else { "${min / 60} h" }
+    if min < 60 { "${min} min" } else if min < 6000 && min % 60 > 0 { "${min / 60} h ${min % 60} min" } else { "${min / 60} h" }
 }
 /// At most `n` letters of it.
 fn cut_to(s: str, n: u64) -> str {
@@ -619,7 +641,7 @@ fn cut_to(s: str, n: u64) -> str {
     }
     s.clone()
 }
-priv fn day_word(ms: i64) -> str {
+fn day_word(ms: i64) -> str {
     let d = std.time.civil_from_days(ms / 86400000)
     "${d.day.to_u64()} ${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.month.to_u64() - 1]} ${d.year}"
 }
@@ -657,7 +679,7 @@ priv fn about_song(mut v: ui.View<Msg>, s: State, a: About) {
     v.spacer("end", .Fill, .Fixed(16.0))
 }
 /// A song in a sheet: tapped, it plays.
-priv fn plain_row(mut v: ui.View<Msg>, s: State, l: List, i: u64, song: Song, more: str) {
+fn plain_row(mut v: ui.View<Msg>, s: State, l: List, i: u64, song: Song, more: str) {
     v.row_at("p", i, ui.Box { h: .Fixed(62.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(22.0, 5.0), style: v.style(ui.Style { pressed_bg: .Some(rgb(LINE)) }) }) { mut v =>
         cover(mut v, "art", s, song.art, 46.0, 8.0)
         v.col("words", ui.Box { gap: 2.0 }) { mut v =>
@@ -683,6 +705,7 @@ priv fn stats(mut v: ui.View<Msg>, s: State, w: f32) {
         say(mut v, "n", if x.plays == 0 { "Nothing yet. It fills up as you listen." } else { "${x.plays} ${if x.plays == 1 { "play" } else { "plays" }}${if x.span is .Ever { " ${x.since}" } else { "" }}" }, 15.0, ui.FACE_REGULAR, rgb(DIM))
     }
     calendar(mut v, x.days, w - 44.0)
+    talk_stats(mut v, s, w)
     if x.songs.len() > 0 {
         heading(mut v, "h1", "Songs")
         for i in 0..std.num.min(x.songs.len(), 10) { if i < s.mine.tops.len() { plain_row(mut v, s, .Tops, i, s.mine.tops[i], "${s.mine.tops[i].artist} · ${x.songs[i].plays} ${if x.songs[i].plays == 1 { "play" } else { "plays" }}") } }
@@ -724,7 +747,7 @@ priv fn calendar(mut v: ui.View<Msg>, days: Vec<u64>, w: f32) {
     v.describe(0, "Your last year of listening, day by day")
 }
 
-priv fn entry(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+fn entry(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
     let box = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 16.0, corners: .Squircle, pad: ui.Insets.xy(16.0, 0.0) })
     v.row(key, ui.Box { h: .Fixed(54.0), align: .Center, style: box }) { mut v =>
         let st = v.style(typing(16.0, value.is_empty()))
@@ -799,6 +822,13 @@ priv fn browse(mut v: ui.View<Msg>, s: State, w: f32) {
             round(mut v, "back", "Back", .Back, 52.0, 27.0, rgb(INK), .None, .Back)
         }
         v.scroll(p.card.uri, ui.Box { h: .Fill }) { mut v => page(mut v, s, p, w) }
+    } else if !(s.talk.room is .Lists) {
+        v.row("bar", ui.Box { h: .Fixed(56.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            round(mut v, "back", "Back", .Back, 52.0, 27.0, rgb(INK), .None, .Back)
+        }
+        if s.talk.room is .Inbox { v.scroll("inbox", ui.Box { h: .Fill }) { mut v => inbox(mut v, s) } }
+        else if s.talk.page is .Some(p) { v.scroll(p.series.uri, ui.Box { h: .Fill }) { mut v => series_page(mut v, s, p, w) } }
+        else { v.space() }
     } else {
         let name = match s.tab { .Home => "home", .Search => "search", .Library => "library" }
         v.scroll(name, ui.Box { h: .Fill }) { mut v =>
@@ -820,6 +850,7 @@ priv fn tabs(mut v: ui.View<Msg>, s: State, tall: f32) {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.larger = 1.0 + s.talk.larger.to_f32() / 100.0
     let w = v.width()
     let h = v.height()
     // Tabs run down the side where width is plentiful or height isn't: tablets, and phones on

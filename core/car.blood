@@ -18,6 +18,12 @@ pub fn State.car_picks(s: State) -> Vec<Pick> {
     out
 }
 const CAR_TILES: u64 = 6
+/// Half finished, one tap away: the book and the episode at the top, as places in that list.
+pub fn State.car_parts(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for book in [true, false] { for i in 0..s.talk.desk.going.len() { if s.talk.desk.going[i].book == book { out.push(i); break } } }
+    out
+}
 
 /// Each window has its own graphics memory, so the car's covers are asked for again; they come from the disk.
 fn car_art(mut s: State) {
@@ -25,6 +31,7 @@ fn car_art(mut s: State) {
     if s.song is .Some(x) { let art = x.art.clone(); seek_car(mut s, art, LARGE) }
     let picks = s.car_picks()
     for p in picks { seek_car(mut s, p.card.art, MIDDLE) }
+    for i in s.car_parts() { let art = s.talk.desk.going[i].art.clone(); seek_car(mut s, art, MIDDLE) }
 }
 priv fn seek_car(mut s: State, art: str, px: u64) {
     let key = cover_key(art, px)
@@ -50,6 +57,7 @@ fn show_screen(mut s: State, which: Screen, on: bool, mut cmds: ui.Cmds<Msg>) {
     for i in 0..std.num.min(s.saved.len(), s.mine.saved_shown) { songs.push(s.saved[i].clone()) }
     for x in s.found { songs.push(x.clone()) }
     for x in s.mine.near { songs.push(x.clone()) }
+    for w in [Where.Going, .Inbox, .Queue, .Page] { for i in 0..std.num.min(s.parts(w).len(), ROWS) { songs.push(song_for(s.parts(w)[i])) } }
     if s.page is .Some(p) { for i in 0..std.num.min(p.songs.len(), p.shown) { songs.push(p.songs[i].clone()) } }
     let cards = copy_cards(s.mixes)
     for c in s.albums { cards.push(c.clone()) }
@@ -57,6 +65,7 @@ fn show_screen(mut s: State, which: Screen, on: bool, mut cmds: ui.Cmds<Msg>) {
     for c in s.mine.smart { cards.push(c.clone()) }
     for c in s.found_cards { cards.push(c.clone()) }
     if s.page is .Some(p) { cards.push(p.card.clone()) }
+    for w in [Which.Shows, .Books] { for i in 0..s.series(w).len() { let x = s.series(w)[i].clone(); songs.push(Song { uri: x.uri, title: x.title, art: x.art.clone() }); cards.push(Card { uri: "", id: "", title: "", sub: "", art: x.art }) } }
     seek_art(mut s, songs, cards)
 }
 
@@ -90,24 +99,33 @@ priv fn car_player(mut v: ui.View<Msg>, s: State, w: f32, h: f32, k: f32) {
         v.row("top", ui.Box { gap: 24.0 * k, align: .Center }) { mut v =>
             if art >= 64.0 { car_picture(mut v, "art", s, song.art, LARGE, art, 20.0 * k) }
             v.col("words", ui.Box { gap: 6.0 * k }) { mut v =>
+                let talk = is_talk(song.uri)
+                let chapter = if talk { s.chapter_word(s.position()) } else { "" }
+                if !chapter.is_empty() { say(mut v, "ch", chapter, 24.0 * k, ui.FACE_SEMIBOLD, rgb(ACCENT)) }
                 let big = v.style(ui.Style { font: ui.Font.sized(34.0 * k, ui.FACE_BOLD), color: .Some(rgb(INK)) })
                 v.text_box("t", cut_to(song.title, 40), .Fill, .Hug, big)
                 // What Strum has to say takes the artist's place, so there's one thing to read.
-                say(mut v, "a", if s.toast.is_empty() { song.artist } else { s.toast }, 24.0 * k, ui.FACE_MEDIUM, if s.toast.is_empty() { ui.Color.from_rgb(INK, 0.78) } else { rgb(ACCENT) })
+                say(mut v, "a", if !s.tap_word().is_empty() { s.tap_word() } else if s.toast.is_empty() { plain_title(song.artist) } else { s.toast.clone() }, 24.0 * k, ui.FACE_MEDIUM, if s.toast.is_empty() { ui.Color.from_rgb(INK, 0.78) } else { rgb(ACCENT) })
             }
         }
         let done = if song.ms > 0 { s.position().to_f32() / song.ms.to_f32() } else { 0.0 }
         v.row("rail", ui.Box { w: .Fixed(inner), h: .Fixed(8.0 * k), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.2)), corners: .Capsule, clip_children: true }) }) { mut v =>
             v.rect("on", ui.Box { w: .Fixed(inner * done), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(INK)), corners: .Capsule }) })
         }
+        let talk = is_talk(song.uri)
         // Four across, at least 76 points each wherever there's room for it.
         let side = least(96.0 * k, (inner - 116.0 * k) / 3.2)
         v.row("keys", ui.Box { h: .Fixed(120.0 * k), align: .Center, justify: .SpaceBetween }) { mut v =>
             let ground = Option<ui.Color>.Some(ui.Color.from_rgb(INK, 0.1))
+            if talk {
+                round(mut v, "mark", "Bookmark this place", .Mark, side, 42.0 * k, rgb(INK), ground, .Do(.Mark))
+                hop_key(mut v, s, "back", false, side, 60.0 * k, ground)
+            } else {
             round(mut v, "like", if s.liked { "Remove from your library" } else { "Save to your library" }, if s.liked { .HeartFull } else { .Heart }, side, 40.0 * k, if s.liked { rgb(ACCENT) } else { rgb(INK) }, ground, .Like)
             round(mut v, "prev", "Previous song", .Previous, side, 46.0 * k, rgb(INK), ground, .Previous)
+            }
             round(mut v, "play", if s.playing { "Pause" } else { "Play" }, if s.playing { .Pause } else { .Play }, 116.0 * k, 58.0 * k, rgb(BG), .Some(rgb(INK)), .Toggle)
-            round(mut v, "next", "Next song", .Next, side, 46.0 * k, rgb(INK), ground, .Next)
+            if talk { hop_key(mut v, s, "ahead", true, side, 60.0 * k, ground) } else { round(mut v, "next", "Next song", .Next, side, 46.0 * k, rgb(INK), ground, .Next) }
         }
     }
 }
@@ -115,6 +133,7 @@ priv fn car_player(mut v: ui.View<Msg>, s: State, w: f32, h: f32, k: f32) {
 /// `n` things to play in `cols` columns, filling `w` by `h`.
 priv fn car_tiles(mut v: ui.View<Msg>, s: State, w: f32, h: f32, k: f32, cols: u64, n: u64) {
     let picks = s.car_picks()
+    let parts = s.car_parts()
     let gap = 14.0 * k
     let rows = (n + cols - 1) / cols
     let tw = (w - gap * (cols + 1).to_f32()) / cols.to_f32()
@@ -122,16 +141,26 @@ priv fn car_tiles(mut v: ui.View<Msg>, s: State, w: f32, h: f32, k: f32, cols: u
     v.col("picks", ui.Box { w: .Fixed(w), h: .Fixed(h), gap, pad: ui.Insets.xy(gap, gap) }) { mut v =>
         for r in 0..rows {
             v.row_ix(r, ui.Box { gap }) { mut v =>
-                for i in r * cols..std.num.min((r + 1) * cols, std.num.min(n, picks.len())) {
-                    let on = if s.mine.from is .Some(c) { c.uri == picks[i].card.uri } else { false }
+                for i in r * cols..std.num.min((r + 1) * cols, std.num.min(n, parts.len() + picks.len())) {
+                    // What's half finished comes first, and then the music.
+                    let (name, more, art, on, msg) = if i < parts.len() {
+                        let p = s.talk.desk.going[parts[i]].clone()
+                        (if p.book { plain_title(p.series) } else { p.title.clone() }, part_word(p, 1.0), p.art.clone(), s.talk.now is .Some(_) && p.uri == s.lead(), Msg.Do(.Play(.Going, parts[i])))
+                    } else {
+                        let c = picks[i - parts.len()].card.clone()
+                        (c.title.clone(), "", c.art.clone(), if s.mine.from is .Some(x) { x.uri == c.uri } else { false }, Msg.Drive(i - parts.len()))
+                    }
                     let st = v.style(ui.Style { bg: .Some(if on { rgb(LINE) } else { rgb(RAISED) }), pressed_bg: .Some(rgb(ACCENT)), radius: 18.0 * k, corners: .Squircle, clip_children: true })
                     v.row_ix(i, ui.Box { w: .Fixed(tw), h: .Fixed(th), gap: 16.0 * k, align: .Center, style: st }) { mut v =>
-                        car_picture(mut v, "art", s, picks[i].card.art, MIDDLE, least(th, tw * 0.42), 0.0)
-                        v.text_box("t", cut_to(picks[i].card.title, 26), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(24.0 * k, ui.FACE_SEMIBOLD), color: .Some(if on { rgb(ACCENT) } else { rgb(INK) }) }))
+                        car_picture(mut v, "art", s, art, MIDDLE, least(th, tw * 0.42), 0.0)
+                        v.col("words", ui.Box { gap: 4.0 * k }) { mut v =>
+                            v.text_box("t", cut_to(name, if more.is_empty() { 26 } else { 20 }), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(24.0 * k, ui.FACE_SEMIBOLD), color: .Some(if on { rgb(ACCENT) } else { rgb(INK) }) }))
+                            if !more.is_empty() { say(mut v, "s", more, 18.0 * k, ui.FACE_MEDIUM, ui.Color.from_rgb(INK, 0.7)) }
+                        }
                         v.spacer("sp", .Fixed(4.0), .Fill)
                     }
-                    v.on_click(.Drive(i))
-                    v.describe(0, "Play ${picks[i].card.title}")
+                    v.on_click(move msg)
+                    v.describe(0, "Play ${name}")
                 }
             }
         }

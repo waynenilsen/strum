@@ -11,6 +11,9 @@ const HELP: str = "strum-sim: a stand-in Spotify for testing Strum
   user NAME PASSWORD [free]  add or change a listener
   invite NAME                let a listener use the test app
   playlist USER NAME [WORDS] a playlist of every track matching WORDS
+  shows                      the podcasts and books
+  air SHOW TITLE             a new episode of a podcast comes out
+  heard USER URI SECONDS     the listener got that far on another device
   lock ID | unlock ID        make a track unavailable, or available again
   expire [USER]              every access token stops working now
   revoke [USER]              refresh tokens too: they have to sign in again
@@ -22,7 +25,7 @@ const HELP: str = "strum-sim: a stand-in Spotify for testing Strum
                              sign in the way a person with a browser would
   stop                       shut the server down
   fault NAME [TIMES]         make something go wrong, or NAME 0 to stop:
-      rate-limit server-error garbage slow token-error unlisted
+      rate-limit server-error garbage slow token-error unlisted web-talk
       soloist-gone soloist-cut soloist-damaged soloist-expired soloist-crash soloist-offline
 
 Every command takes --db FILE (default strum-sim.db) and works while the server runs.
@@ -117,6 +120,9 @@ priv fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         "users" => for u in db.users.all() { say("${u.id}  ${u.name}  ${if u.premium { "premium" } else { "free" }}") },
         "tracks" => for t in db.tracks.all() { if lower(t.name).contains(lower(one)) || one.starts_with("--") { say("spotify:track:${t.id}  ${t.name}${if t.locked { "  (unavailable)" } else { "" }}") } },
         "playlists" => for p in db.playlists.all() { say("spotify:playlist:${p.id}  ${p.name}  ${p.owner}, ${p.tracks.len()} tracks") },
+        "shows" => for w in db.shows.all() { say("spotify:show:${w.id}  ${w.name}  ${w.by}, ${w.parts.len()} ${if w.book { "chapters" } else { "episodes" }}") },
+        "air" => say(air(mut db, one, two, (now / 86400000).to_i64())),
+        "heard" => db.put("place", "${one}/${tail_id(two)}", std.json.encode(Place { ms: (std.num.parse_u64(if args.len() > 3 { args[3] } else { "0" }) ?? 0) * 1000, done: false })),
         "faults" => for f in db.faults.index.keys() { if db.faults.get(f) is .Some(x) { say("${f}  ${x.left} more") } },
         "user" => db.put("user", one, std.json.encode(User { id: one.clone(), name: one.clone(), password: two, premium: !args.contains("free") || one == "free", country: "US" })),
         "invite" => if db.apps.get(APP) is .Some(a) { a.users.push(one); db.put("app", APP, std.json.encode(a)) },

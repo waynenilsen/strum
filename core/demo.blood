@@ -46,6 +46,7 @@ pub fn demo_state() -> State {
     s.list = s.top.clone()
     s.base_ms = 83_000
     demo_habits(mut s)
+    demo_speech(mut s)
     s
 }
 
@@ -145,4 +146,58 @@ pub fn tint_of(rgba: [u8]) -> ui.Color {
     let peak = std.num.max<f32>(sum[0], std.num.max<f32>(sum[1], sum[2])) / total
     let k = if peak > 128.0 { 128.0 / peak } else { 1.0 }
     ui.Color.srgb((sum[0] / total * k).to_u8(), (sum[1] / total * k).to_u8(), (sum[2] / total * k).to_u8(), 1.0)
+}
+/// Christmas Eve of 2026, eight in the evening.
+pub const DEMO_NOW: i64 = 1798142400000
+
+priv fn demo_talk(of: Series, n: u64, title: str, min: u64, ago: i64, notes: str) -> Part {
+    Part { uri: "demo:talk:${of.id}:${n}", id: "${n}", title: title.clone(), of: of.uri.clone(), series: of.title.clone(), art: of.art.clone(), ms: min * 60_000, day: 20_811 - ago, no: n, book: of.book, notes: notes.clone() }
+}
+const DEMO_NOTES: str = "<p>Two people, one stove and a thermometer: this week, what onions do to eyes, and what cold water does about it.</p><p>More at <a href=\"https://kitchen.example/notes\">our notes</a>.</p><p>(00:00) Hello<br/>(03:20) The experiment<br/>(18:45) What went wrong<br/>(33:10) Your questions</p>"
+/// Podcasts and books for the demo, with what such a listener would have half finished.
+priv fn demo_speech(mut s: State) {
+    let shows = [("salt", "Salt Road", "Lantern House", 6u64, 3i64, 1u64), ("brief", "Morning Brief", "City Radio", 7, 0, 2), ("kitchen", "Kitchen Science", "Ada Vale", 8, 1, 0), ("deep", "Deep Field", "Observatory Hill", 9, 26, 0)]
+    for (id, title, by, art, ago, fresh) in shows { s.talk.desk.shows.push(Series { uri: "demo:show:${id}", id: id.clone(), title: title.clone(), by: by.clone(), art: "demo:${art}", followed: true, fresh, newest: 20_811 - ago, score: 3.0, total: 8, about: "<p>A mystery in eight parts, told from the beginning by the people who were there.</p>" }) }
+    let books = [("tide", "The Tide Keeper (Harbor Chronicles, Book 1)", "Maren Holt", "Joss Reed", 0u64, 9u64, 1u64), ("door", "The Salt Door (Harbor Chronicles, Book 2)", "Maren Holt", "Joss Reed", 5, 14, 0), ("north", "Letters to the North", "Ines Aubrey", "Ines Aubrey", 3, 6, 2)]
+    for (id, title, by, narrator, art, total, how) in books { s.talk.desk.books.push(Series { uri: "demo:book:${id}", id: id.clone(), title: title.clone(), by: by.clone(), narrator: narrator.clone(), art: "demo:${art}", book: true, total, followed: true, begun: how > 0, over: how == 2, ms: total * 47 * 60_000, left: if how == 1 { 374 * 60_000 } else { 0 }, about: "<p>A lighthouse, a debt, and the winter that settled both.</p>" }) }
+    let (tide, salt, brief, kitchen) = (s.talk.desk.books[0].clone(), s.talk.desk.shows[0].clone(), s.talk.desk.shows[1].clone(), s.talk.desk.shows[2].clone())
+    let c = demo_parts(tide)[3].clone()
+    let k = demo_talk(kitchen, 12, "The Onion Problem", 44, 1, DEMO_NOTES)
+    k.at = 21 * 60_000 + 7000
+    k.heard = DEMO_NOW - 7_200_000
+    let b = demo_talk(salt, 4, "S1 E4: What the Keeper Saw", 38, 10, "")
+    b.at = 9 * 60_000
+    b.heard = DEMO_NOW - 90_000_000
+    s.talk.desk.going = [c, k, b]
+    for (of, n, title, min, ago) in [(brief.clone(), 130u64, "Morning Brief for Thursday", 11u64, 0i64), (brief, 129, "Morning Brief for Wednesday", 9, 1), (salt.clone(), 8, "S2 E4: High Water", 52, 3)] { let p = demo_talk(of, n, title, min, ago, ""); p.fresh = true; s.talk.desk.inbox.push(p) }
+    s.talk.queue = [s.talk.desk.inbox[2].clone(), s.talk.desk.inbox[0].clone(), s.talk.desk.going[2].clone()]
+    s.talk.next = .Some(s.talk.desk.inbox[2].clone())
+    s.talk.stats = SpokenStats { podcasts: 19 * 3_600_000, books: 11 * 3_600_000, finished: [s.talk.desk.books[2].clone()], shows: [Use { key: "Kitchen Science", uses: 9, score: 26_400_000.0 }, Use { key: "Salt Road", uses: 6, score: 15_000_000.0 }] }
+}
+/// Finds the demo's podcasts and books, and their episodes.
+fn demo_find(mut s: State) {
+    let q = std.text.lower(s.query.trim())
+    s.talk.near = []
+    s.talk.near_series = []
+    if q.is_empty() { return }
+    let all: Vec<Series> = []
+    for x in s.talk.desk.shows { all.push(x.clone()) }
+    for x in s.talk.desk.books { all.push(x.clone()) }
+    for x in all {
+        if std.text.lower("${x.title} ${x.by}").contains(q) && s.talk.near_series.len() < 4 { s.talk.near_series.push(x.clone()) }
+    }
+    for p in s.talk.desk.going { if std.text.lower("${p.title} ${p.series}").contains(q) { s.talk.near.push(p.clone()) } }
+    for p in s.talk.desk.inbox { if std.text.lower("${p.title} ${p.series}").contains(q) { s.talk.near.push(p.clone()) } }
+}
+/// What a podcast or book of the demo holds.
+fn demo_parts(x: Series) -> Vec<Part> {
+    let out: Vec<Part> = []
+    if x.book {
+        let names = ["Prologue", "The Harbor Wall", "A Letter Unsent", "Spring Tide", "The Bell", "Nets", "Low Lights", "The Long Crossing", "Epilogue"]
+        for i in 0..x.total { let p = demo_talk(x, i, if x.id == "tide" { names[i % 9] } else { "Chapter ${i + 1}" }, if i == 0 { 6 } else { 38 + i * 5 }, 900, ""); p.done = x.over || (x.begun && i < 3); if x.begun && !x.over && i == 3 { p.at = 19 * 60_000; p.heard = DEMO_NOW - 80_000_000 }; out.push(p) }
+        return out
+    }
+    let names = ["The Ferry", "Low Water", "Two Lanterns", "What the Keeper Saw", "The Second Boat", "Fog", "The Ledger", "High Water"]
+    for i in 0..8u64 { let p = demo_talk(x, i + 1, if x.id == "salt" { "S${i / 4 + 1} E${i % 4 + 1}: ${names[i]}" } else { names[i] }, 31 + i * 3, 52 - i.to_i64() * 7, DEMO_NOTES); p.done = i < 3; if i == 3 { p.at = 9 * 60_000; p.heard = DEMO_NOW - 90_000_000 }; p.fresh = i == 7; out.push(p) }
+    out
 }

@@ -1,7 +1,7 @@
 # Strum
 
 A touch-first Spotify player for Linux, written in [Blood](https://github.com/anomalyco/blood). It's one native
-program of about 9 MB: open the window at any size, press play, and the sound comes from that computer.
+program of about 10 MB: open the window at any size, press play, and the sound comes from that computer.
 
 The sound is made by [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player without a
 screen, which Strum fetches from Spotify, starts, drives and stops. Everything else is Blood and its own standard, `http`
@@ -53,6 +53,21 @@ Strum keeps a diary in `~/.local/share/strum/diary.db`: every play, skip and min
 
 Spotify sends your whole history if you ask at spotify.com/account/privacy. Save it in Downloads, then Library → ⋮ →
 "Bring in your Spotify history". Ten years of it take seconds, and about 10 MB.
+
+## Podcasts and books
+
+Every episode and book keeps its own place, written down every few seconds and kept through songs, crashes and signing out.
+Half-finished ones lead the front page. In the Library, podcasts have an inbox of new episodes, seasons and filters, and
+books a shelf with chapters, time left and a likely finish date. The player skips by seconds (15 back and 30 ahead, or as
+you like), knows chapters, reads them out of show notes where there are any, and keeps bookmarks that can be saved as text.
+Speech has a queue and totals of its own, and never counts toward songs.
+
+Media keys, headphone buttons and lock screens reach Strum over D-Bus (MPRIS). A Bluetooth headset that goes away pauses it.
+
+What Soloist and Spotify don't let Strum do: set the speed, trim silence, boost voices, download for offline, or tell how
+many audiobook hours a plan has left. Unplugging wired headphones can't be noticed. Spotify has audiobooks only in the US,
+the UK, Canada, Ireland, Australia and New Zealand. Accounts signed in before podcasts came must sign in once more before
+Spotify shares places from other devices.
 
 ## The car screen
 

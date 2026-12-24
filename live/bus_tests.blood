@@ -1,0 +1,77 @@
+/// The desktop's bus: what goes over the line, and what Strum answers.
+namespace strum.live
+
+fn sample() -> Face { Face { uri: "spotify:episode:abc123", title: "The Onion Problem", artist: "Kitchen Science", ms: 2_640_000, playing: true, at: 60_000, since: 1000 } }
+fn ask(face: str, member: str, sig: str, move body: Vec<u8>) -> Mail { Mail { kind: CALL, serial: 7, path: HOUSE, face: face.clone(), member: member.clone(), from: ":1.9", sig: sig.clone(), body: move body } }
+fn asks(m: Mail) -> Option<strum.Remote> { let (_, r) = on_call(m, sample(), 1000); r }
+
+test "a message comes out as it went in, whole or in pieces" {
+    let m = ask(PROPS, "Get", "ss", [1u8, 2u8, 3u8])
+    let raw = m.bytes()
+    let got = std.bytes.Bytes.new()
+    got.push_bytes(raw[0..20])
+    assert next_mail(mut got).value()? is .None
+    got.push_bytes(raw[20..raw.len()])
+    got.push_bytes(raw)
+    for _ in 0..2 {
+        let .Some(x) = next_mail(mut got).value()? else { assert false; return }
+        assert x.kind == CALL && x.serial == 7 && x.path == HOUSE && x.face == PROPS && x.member == "Get" && x.sig == "ss" && x.body.len() == 3
+    }
+    assert next_mail(mut got).value()? is .None
+    got.push_bytes("this isn't a message at all")
+    assert next_mail(mut got) is .Err { .. }
+}
+test "headphone and lock-screen buttons" {
+    assert asks(ask(PLAYER, "PlayPause", "", [])) is .Some(.Toggle)
+    assert asks(ask(PLAYER, "Next", "", [])) is .Some(.Next)
+    let p = Writer {}
+    p.u64(~(5_000_000u64) + 1)
+    assert asks(ask(PLAYER, "Seek", "x", p.out)) == .Some(.By(-5000))
+    let q = Writer {}
+    q.u64(30_000_000)
+    assert asks(ask(PLAYER, "Seek", "x", q.out)) == .Some(.By(30_000))
+    // A place counts only for what's on now.
+    for (of, ok) in [("/com/strum/abc123", true), ("/com/strum/other", false)] {
+        let r = Writer {}
+        r.str(of)
+        r.u64(90_000_000)
+        assert (asks(ask(PLAYER, "SetPosition", "ox", r.out)) == .Some(.To(90_000))) == ok
+    }
+    let (a, r) = on_call(ask(PLAYER, "Dance", "", []), sample(), 1000)
+    assert a.kind == REFUSAL && a.to_serial == 7 && a.to == ":1.9" && r is .None
+}
+test "asked where it is, it counts on from the last report" {
+    let p = Writer {}
+    p.str(PLAYER)
+    p.str("Position")
+    let (a, _) = on_call(ask(PROPS, "Get", "ss", p.out), sample(), 6000)
+    let u = Reader { b: a.body.clone() }
+    assert a.sig == "v" && u.sig() == "x" && u.num(8) == 65_000_000
+}
+test "it announces changes, and only those" {
+    let f = sample()
+    assert changes(f, f, 9000).len() == 0
+    let paused = Face { playing: false, at: 68_000, since: 9000, ..f.clone() }
+    let l = changes(f, paused, 9000)
+    assert l.len() == 1 && l[0].member == "PropertiesChanged"
+    let jumped = Face { at: 300_000, since: 9000, ..f.clone() }
+    let j = changes(f, jumped, 9000)
+    assert j.len() == 1 && j[0].member == "Seeked"
+}
+test "a headset that goes is told from other things that go" {
+    for (name, gone) in [("org.bluez.MediaTransport1", true), ("org.bluez.Battery1", false)] {
+        let p = Writer {}
+        p.str("/org/bluez/hci0/dev_1/fd0")
+        let a = p.open(4)
+        p.str("org.freedesktop.DBus.Properties")
+        p.str(name)
+        p.close(a)
+        assert is_unplugged(Mail { kind: SIGNAL, member: "InterfacesRemoved", sig: "oas", body: p.out.clone() }) == gone
+    }
+}
+test "finding the bus" {
+    assert bus_path("unix:path=/run/user/1000/bus,guid=1f") == "/run/user/1000/bus"
+    assert bus_path("tcp:host=x;unix:path=/b") == "/b"
+    assert bus_path("unix:abstract=/tmp/x") == ""
+    assert greeting("1000") == "\0AUTH EXTERNAL 31303030\r\nBEGIN\r\n"
+}
