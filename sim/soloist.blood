@@ -1,0 +1,261 @@
+/// A stand-in for Soloist: the same command line, files, log lines, exit codes and socket messages as
+/// the real 2.1, as far as Spotify's documentation and runs of the real one show them. It plays by
+/// keeping time. What it plays is the account's one player, which the simulated Web API moves too.
+namespace strum.sim
+
+pub struct Soloist {
+    pub name: str
+    pub id: str
+    priv dir: str
+    priv key: str
+    pub user: str = ""
+    pub ears: Vec<Ear> = []
+    /// Lines for its log.
+    pub log: Vec<str> = []
+    priv loud: u64
+    priv last: Look = Look {}
+}
+/// What was last told of the player.
+@derive(Eq) priv struct Look {
+    active: bool = false, track: str = "", playing: bool = false, ms: u64 = 0, at: u64 = 0
+    shuffle: bool = false, repeat: str = "off", volume: u64 = 0, next: str = ""
+}
+@derive(std.Json) priv struct Said {
+    @std.Json(rename: "type") kind: Option<str>, command: Option<str>, uri: Option<str>, position_ms: Option<u64>
+    volume: Option<u64>, enabled: Option<bool>, limit: Option<u64>
+}
+
+/// `soloist setup-api-key`: the exit code, and what it prints.
+pub fn setup_api_key(dir: str, line: str) -> (u8, str) needs { std.sys.Fs } {
+    let key = line.split("\n")[0].clone()
+    if key.is_empty() || key.contains(" ") || key.len() > 4096 { return (1u8, "Error: cannot read API key. Supply one nonempty line without spaces (at most 4096 characters).") }
+    try {
+        std.sys.Fs.make_dir_all("${dir}/credentials")?
+        std.sys.Fs.write("${dir}/credentials/api_key", bytes_of(key))?
+        (0u8, "API key saved.")
+    } catch { std.sys.IoError { .. } => (1u8, "Error: cannot create data directory \"${dir}\"") }
+}
+priv fn text_at(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? Vec.new<u8>()) }
+
+/// Starts it, listening on `port`. The error is its last words, and its exit code.
+pub fn Soloist.start(mut s: Sim, args: Vec<str>, port: u64, pid: u64) -> std.Result<Soloist, (u8, str)> needs { std.sys.Fs } {
+    let (name, dir, loud) = ("", "", 40u64)
+    let i = 0u64
+    while i < args.len() {
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        match args[i] {
+            "-n" | "--device-name" => name = next,
+            "-D" | "--data-dir" => dir = next,
+            "-i" | "--initial-volume" => loud = std.num.parse_u64(next) ?? 101,
+            "-z" | "--cache-size" => { let mb = std.num.parse_u64(next) ?? 1; if mb > 0 && mb < 100 { return .Err((1u8, "Error: --cache-size must be 0 (no limit) or >= 100")) } },
+            "-C" | "-w" | "--integrator-name" | "--volume-normalization" => {},
+            _ => { if args[i].starts_with("-") && !args[i].starts_with("--") { return .Err((1u8, "Error: Unknown option: ${args[i]}")) }; i += 1; continue },
+        }
+        i += 2
+    }
+    if name.is_empty() { return .Err((1u8, "Error: --device-name is required")) }
+    if loud > 100 { return .Err((1u8, "Error: --initial-volume must be 0-100")) }
+    if s.db.trips("soloist-expired") { return .Err((10u8, "client expired, please update to a newer version. Exiting with exit code 10")) }
+    // Its lock goes with its process, however that ended.
+    let holder = text_at("/proc/${text_at("${dir}/soloist.pid")}/stat")
+    if holder.contains("(soloist) ") && !holder.contains("(soloist) Z") { return .Err((1u8, "Error: another session is running for data directory \"${dir}\".")) }
+    let key = text_at("${dir}/credentials/api_key")
+    if key.is_empty() { return .Err((1u8, "Error: API key setup is incomplete. Run soloist setup-api-key with the same --data-dir, or supply --api-key.")) }
+    let id = text_at("${dir}/.device_id")
+    try {
+        if id.is_empty() {
+            let h = hex(std.crypto.sha1("device ${dir} ${s.now}"))
+            id = "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+            std.sys.Fs.write("${dir}/.device_id", bytes_of(id))?
+        }
+        std.sys.Fs.write("${dir}/soloist.pid", bytes_of("${pid}"))?
+        std.sys.Fs.write("${dir}/ws.addr", bytes_of("127.0.0.1"))?
+        std.sys.Fs.write("${dir}/ws.port", bytes_of("${port}"))?
+    } catch { std.sys.IoError { path, .. } => return .Err((1u8, "Error: cannot create \"${path}\"")) }
+    let d = Soloist { name, id, dir: dir.clone(), key, loud }
+    d.log = ["soloist 2.1.1.9 build 1798070466 (20261224) (stand-in) (linux/x86_64)", "client expires in 89 days", "api: websocket server listening on 127.0.0.1:${port}", "ready, device_name=${d.name} device_id=${d.id}"]
+    let user = text_at("${dir}/credentials/user")
+    if user.is_empty() { d.log.push("waiting for login — connect to \"${d.name}\" from your Spotify app") }
+    else { d.log.push("restoring session"); d.enter(mut s, user) }
+    d.log.push("running")
+    .Ok(move d)
+}
+/// Signs in with the key, or says it couldn't.
+priv fn Soloist.enter(mut d: Soloist, mut s: Sim, user: str) needs { std.sys.Fs } {
+    let owner = if s.db.keys.get(d.key) is .Some(k) { k.user } else { "" }
+    let premium = if s.db.users.get(owner) is .Some(u) { u.premium } else { false }
+    if !premium || s.db.trips("soloist-offline") { d.log.push("login failed: make sure the API key is valid"); return }
+    d.user = user.clone()
+    s.db.put("device", d.id, std.json.encode(Device { id: d.id.clone(), user: user.clone(), name: d.name.clone(), kind: "Speaker", volume: d.loud }))
+    std.sys.Fs.write("${d.dir}/credentials/user", bytes_of(user)) ?? ()
+    std.sys.Fs.make_dir_all("${d.dir}/settings/Users/${user}-user") ?? ()
+    d.log.push("logged in as ${user}")
+    d.last = Look { volume: d.loud }
+    let hello = d.auth()
+    for i in 0..d.ears.len() { d.ears[i].say(hello) }
+}
+/// Stops cleanly.
+pub fn Soloist.stop(mut d: Soloist, mut s: Sim) needs { std.sys.Fs } {
+    for f in ["soloist.pid", "ws.addr", "ws.port"] { std.sys.Fs.remove("${d.dir}/${f}") ?? () }
+    if d.user.is_empty() { return }
+    let p = s.settle(d.user)
+    if p.device == d.id { p.device = ""; p.playing = false; s.keep(d.user, p) }
+    s.db.put("device", d.id, "-")
+}
+
+priv fn Soloist.active(d: Soloist, mut s: Sim) -> bool { !d.user.is_empty() && s.settle(d.user).device == d.id }
+priv fn Soloist.auth(d: Soloist) -> str {
+    let j = J.new()
+    j.obj(); j.s("type", "auth_state"); j.b("logged_in", !d.user.is_empty()); j.b("is_active", d.last.active); j.s("device_name", d.name); j.end()
+    j.text()
+}
+priv fn thing(s: Sim, mut j: J, id: str) {
+    j.obj()
+    let .Some(t) = s.db.tracks.get(id) else { j.s("uri", ""); j.s("entity_type", ""); j.key("decorations"); j.obj(); j.end(); j.end(); return }
+    j.s("uri", "spotify:track:${id}")
+    j.s("entity_type", "track")
+    j.key("decorations"); j.obj()
+    named(mut j, t.name)
+    j.key("visual_identity"); j.obj(); j.key("cover"); j.arr()
+    for (side, size) in [(300u64, "default"), (64u64, "small"), (640u64, "large")] { j.obj(); j.s("url", "https://i.scdn.co/image/${side}-${t.album}"); j.s("size", size); j.end() }
+    j.done(); j.end()
+    if s.db.albums.get(t.album) is .Some(a) { j.key("parent"); j.obj(); j.key("entity"); j.obj(); j.s("uri", "spotify:album:${a.id}"); j.s("entity_type", "album"); j.key("decorations"); j.obj(); named(mut j, a.name); j.end(); j.end(); j.end() }
+    j.key("creators"); j.arr()
+    for a in t.artists { if s.db.artists.get(a) is .Some(x) { j.obj(); j.key("entity"); j.obj(); j.s("uri", "spotify:artist:${a}"); j.s("entity_type", "artist"); j.key("decorations"); j.obj(); named(mut j, x.name); j.end(); j.end(); j.end() } }
+    j.done()
+    j.key("playback"); j.obj(); j.n("duration_ms", t.ms); j.key("content_ratings"); j.arr(); if t.explicit { j.str("explicit") }; j.done(); j.end()
+    j.end()
+    j.end()
+}
+priv fn named(mut j: J, name: str) { j.key("identity"); j.obj(); j.s("name", name); j.end() }
+priv fn now_on(p: Player) -> str { if p.at < p.list.len() { p.list[p.at].clone() } else { "" } }
+priv fn place(mut j: J, s: Sim, p: Player, moving: bool) {
+    j.key("position"); j.obj(); j.n("position_ms", p.ms); j.n("timestamp_ms", s.now); j.key("speed"); j.num(if moving { 1 } else { 0 }); j.end()
+}
+priv fn modes(mut j: J, p: Player) { j.key("options"); j.obj(); j.b("shuffle", p.shuffle); j.s("repeat", p.repeat); j.key("playback_speed"); j.num(1); j.key("modes"); j.obj(); j.end(); j.end() }
+priv fn Soloist.snapshot(d: Soloist, s: Sim, p: Player, status: str) -> str {
+    let j = J.new()
+    j.obj(); j.s("type", "playback_state"); j.s("status", status)
+    j.key("item"); thing(s, mut j, now_on(p))
+    j.key("context"); j.obj(); j.s("uri", p.context); j.s("entity_type", if p.context.is_empty() { "" } else { p.context.split(":")[1] }); j.key("decorations"); j.obj(); j.end(); j.end()
+    place(mut j, s, p, status == "playing")
+    j.n("volume", d.level(s)); j.b("is_active", p.device == d.id)
+    modes(mut j, p)
+    j.key("available_actions"); j.obj(); j.end()
+    j.key("audio_quality"); j.obj(); j.s("tier", "very_high"); j.key("source_bit_depth"); j.nil(); j.end()
+    j.end()
+    j.text()
+}
+priv fn Soloist.level(d: Soloist, s: Sim) -> u64 { if s.db.devices.get(d.id) is .Some(x) { x.volume } else { d.loud } }
+priv fn standing(p: Player) -> str { if now_on(p).is_empty() { "idle" } else if p.playing { "playing" } else { "paused" } }
+priv fn queue_of(s: Sim, p: Player, most: u64) -> str {
+    let j = J.new()
+    j.obj(); j.s("type", "queue_changed")
+    j.key("previous"); j.arr()
+    for i in 0..std.num.min(p.at, most) { line_of(s, mut j, p.list[p.at - 1 - i], "context", i) }
+    j.done()
+    j.key("upcoming"); j.arr()
+    let n = 0u64
+    for id in p.queue { if n < most { line_of(s, mut j, id, "queue", n); n += 1 } }
+    for i in std.num.min(p.at + 1, p.list.len())..p.list.len() { if n < most { line_of(s, mut j, p.list[i], "context", n); n += 1 } }
+    j.done()
+    j.end()
+    j.text()
+}
+priv fn line_of(s: Sim, mut j: J, id: str, source: str, n: u64) { j.obj(); j.s("uid", "${source.byte(0)}${n}"); j.s("source", source); j.key("item"); thing(s, mut j, id); j.end() }
+priv fn small(kind: str, k: str, v: str) -> str { let j = J.new(); j.obj(); j.s("type", kind); j.s(k, v); j.end(); j.text() }
+
+/// Looks at the account's player and tells everyone listening what has changed. False once it has crashed.
+pub fn Soloist.tick(mut d: Soloist, mut s: Sim) -> bool needs { std.sys.Fs } {
+    if s.db.trips("soloist-crash") { return false }
+    // Someone picked it in a Spotify app, which moves what they were playing over to it.
+    if s.db.pairs.get("next") is .Some(x) {
+        s.db.put("pair", "next", "-")
+        d.enter(mut s, x.user)
+        if !d.user.is_empty() { let p = s.settle(d.user); p.device = d.id.clone(); p.since = s.now; s.keep(d.user, p) }
+    }
+    if d.user.is_empty() { return true }
+    let p = s.settle(d.user)
+    let next = ""
+    for id in p.queue { next = "${next}${id} " }
+    next = "${next}| ${p.list.len()} ${p.at} ${p.context}"
+    let was = d.last.clone()
+    let now = Look { active: p.device == d.id, track: now_on(p), playing: p.playing, ms: p.ms, at: s.now, shuffle: p.shuffle, repeat: p.repeat.clone(), volume: d.level(s), next }
+    let say: Vec<str> = []
+    if now.active != was.active {
+        let j = J.new(); j.obj(); j.s("type", "device_changed"); j.b("is_active", now.active); j.s("device_name", d.name); j.end()
+        say.push(j.text())
+        d.log.push(if now.active { "became active device" } else { "no longer active device" })
+    }
+    let turned = now.track != was.track
+    if turned {
+        let j = J.new(); j.obj(); j.s("type", "track_changed"); j.key("item"); thing(s, mut j, now.track); j.end()
+        say.push(j.text())
+        if now.playing { say.push(d.snapshot(s, p, "buffering")) }
+    }
+    if turned || now.playing != was.playing { say.push(small("playback_changed", "status", standing(p))) }
+    let due = if was.playing { was.ms + (now.at - std.num.min(was.at, now.at)) } else { was.ms }
+    let jumped = now.ms > due + 400 || due > now.ms + 400
+    if turned || jumped || now.playing != was.playing {
+        let j = J.new(); j.obj(); j.s("type", "position_sync"); place(mut j, s, p, p.playing); j.end()
+        say.push(j.text())
+        say.push(d.snapshot(s, p, standing(p)))
+    }
+    if now.shuffle != was.shuffle || now.repeat != was.repeat { let j = J.new(); j.obj(); j.s("type", "options_changed"); modes(mut j, p); j.end(); say.push(j.text()) }
+    if now.volume != was.volume { let j = J.new(); j.obj(); j.s("type", "volume_changed"); j.n("volume", now.volume); j.end(); say.push(j.text()) }
+    if now.next != was.next { say.push(queue_of(s, p, 10)) }
+    d.last = now
+    for x in say { for i in 0..d.ears.len() { d.ears[i].say(x) } }
+    true
+}
+
+/// Bytes from one listener.
+pub fn Soloist.hear(mut d: Soloist, mut s: Sim, i: u64, bytes: [u8]) {
+    d.ears[i].inbox.push_bytes(bytes)
+    if !d.ears[i].open {
+        if !d.ears[i].greet() { return }
+        d.last.active = d.active(mut s)
+        let hello = d.auth()
+        d.ears[i].say(hello)
+        d.ears[i].ping()
+        if !d.user.is_empty() { let p = s.settle(d.user); let all = d.snapshot(s, p, standing(p)); d.ears[i].say(all) }
+    }
+    while d.ears[i].next() is .Some(text) { let back = d.obey(mut s, text); d.ears[i].say(back) }
+}
+priv fn refusal(why: str) -> str { small("error", "message", why) }
+priv fn Soloist.obey(mut d: Soloist, mut s: Sim, text: str) -> str {
+    let .Some(c) = decode_or<Said>(text) else { return refusal("invalid JSON or missing required fields") }
+    let what = c.command ?? ""
+    if (c.kind ?? "") != "command" || what.is_empty() { return refusal("invalid JSON or missing required fields") }
+    if what == "get_auth_state" { return d.auth() }
+    if d.user.is_empty() { return refusal("command requires authentication") }
+    let p = s.settle(d.user)
+    match what {
+        "get_state" => return d.snapshot(s, p, standing(p)),
+        "get_queue" => return queue_of(s, p, if (c.limit ?? 0) == 0 { 100000 } else { c.limit ?? 0 }),
+        "activate" => { p.device = d.id.clone(); p.since = s.now; s.keep(d.user, p) },
+        "deactivate" => { if p.device == d.id { p.device = ""; p.playing = false; s.keep(d.user, p) } },
+        "play" => {
+            let body = ""
+            if c.uri is .Some(u) { body = if u.contains(":track:") { "{\"uris\":[\"${u}\"]}" } else { "{\"context_uri\":\"${u}\"}" } }
+            return d.act(mut s, what, "PUT", "play", "", body)
+        },
+        "pause" => return d.act(mut s, what, "PUT", "pause", "", ""),
+        "skip_next" => return d.act(mut s, what, "POST", "next", "", ""),
+        "skip_prev" => { if p.ms > 3000 { return d.act(mut s, what, "PUT", "seek", "&position_ms=0", "") }; return d.act(mut s, what, "POST", "previous", "", "") },
+        "seek" => { let .Some(ms) = c.position_ms else { return refusal("seek requires a non-negative position_ms") }; return d.act(mut s, what, "PUT", "seek", "&position_ms=${ms}", "") },
+        "set_volume" => { let v = c.volume ?? 101; if v > 100 { return refusal("set_volume requires an explicit volume in the 0-100 range") }; return d.act(mut s, what, "PUT", "volume", "&volume_percent=${v}", "") },
+        "add_to_queue" => { let u = c.uri ?? ""; if !u.starts_with("spotify:track:") { return refusal("add_to_queue requires a track uri") }; return d.act(mut s, what, "POST", "queue", "&uri=${u}", "") },
+        "set_shuffle" => { let .Some(on) = c.enabled else { return refusal("set_shuffle requires enabled") }; return d.act(mut s, what, "PUT", "shuffle", "&state=${on}", "") },
+        "set_repeat_track" => { let on = c.enabled ?? false; let m = if on { "track" } else if p.repeat == "track" { "off" } else { p.repeat }; return d.act(mut s, what, "PUT", "repeat", "&state=${m}", "") },
+        "set_repeat_context" => { let on = c.enabled ?? false; let m = if on { "context" } else if p.repeat == "context" { "off" } else { p.repeat }; return d.act(mut s, what, "PUT", "repeat", "&state=${m}", "") },
+        _ => return refusal("unknown command: ${what}"),
+    }
+    small("command_result", "command", what)
+}
+/// Does it the way the Web API would, on this speaker.
+priv fn Soloist.act(mut d: Soloist, mut s: Sim, what: str, method: str, route: str, more: str, body: str) -> str {
+    let r = s.command(d.user, Req { method: method.clone(), host: "api.spotify.com", path: "/v1/me/player/${route}", query: "device_id=${d.id}${more}", headers: [], body: bytes_of(body) })
+    if r.status >= 400 && what == "seek" { return refusal("seek failed") }
+    small("command_result", "command", what)
+}

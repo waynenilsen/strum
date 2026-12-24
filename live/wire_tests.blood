@@ -1,0 +1,77 @@
+/// The WebSocket and the archive reader, on their own, fed a byte at a time as a network might.
+namespace strum.live
+
+priv fn feed(mut t: Talk, b: [u8]) -> Vec<str> {
+    let all: Vec<str> = []
+    for i in 0..b.len {
+        t.got.push_byte(b[i])
+        loop { match t.next() { .Text(s) => all.push(s), .Ping(d) => all.push("ping ${std.text.from_utf8_lossy(d)}"), .Over => { all.push("over"); return all }, .Nothing => break } }
+    }
+    all
+}
+priv fn opened() -> Talk {
+    let (t, hello) = Talk.begin([1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8], 9)
+    let e = strum.sim.Ear {}
+    e.inbox.push_str(hello)
+    assert e.greet() && e.next() is .None
+    assert feed(mut t, e.out.view_of()).len() == 0 && t.open
+    t
+}
+test "messages of every size arrive whole, and so do Strum's" {
+    let t = opened()
+    let e = strum.sim.Ear { open: true }
+    for n in [0u64, 5u64, 125u64, 126u64, 70000u64] {
+        let word = "x"
+        while word.len() < n { word = "${word}${word}" }
+        word = word[0..n].clone()
+        e.out.clear()
+        e.say(word)
+        let got = if n < 1000 { feed(mut t, e.out.view_of()) } else { t.got.push_bytes(e.out.view_of()); let all: Vec<str> = []; if t.next() is .Text(s) { all.push(s) }; all }
+        assert got.len() == 1 && got[0] == word
+        e.inbox.push_bytes(frame(TEXT, word, [9u8, 8u8, 7u8, 6u8]))
+        assert (if e.next() is .Some(back) { back == word } else { false })
+    }
+    e.out.clear()
+    e.ping()
+    assert feed(mut t, e.out.view_of())[0] == "ping hi"
+}
+test "a message in pieces, with a ping between them" {
+    let t = opened()
+    let got = feed(mut t, [0x01u8, 2u8, 'a', 'b', 0x89u8, 1u8, '!', 0x00u8, 1u8, 'c', 0x80u8, 1u8, 'd'])
+    assert got.len() == 2 && got[0] == "ping !" && got[1] == "abcd"
+}
+test "a server that isn't Soloist is hung up on" {
+    let (t, _) = Talk.begin([1u8, 2u8, 3u8], 9)
+    assert feed(mut t, "HTTP/1.1 200 OK\r\n\r\n")[0] == "over"
+    let (u, _) = Talk.begin([1u8, 2u8, 3u8], 9)
+    assert feed(mut u, "HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: nonsense\r\n\r\n")[0] == "over"
+    let v = opened()
+    assert feed(mut v, [0x81u8, 0x81u8, 0u8, 0u8, 0u8, 0u8, 'x'])[0] == "over"
+    let x = opened()
+    assert feed(mut x, [0x88u8, 0u8])[0] == "over"
+}
+test "one file comes out of an archive, however it's cut up" {
+    let tar: Vec<u8> = []
+    let body: Vec<u8> = []
+    for i in 0..1500u64 { body.push((i % 251).to_u8()) }
+    strum.sim.entry(mut tar, "CHANGELOG.md", strum.sim.bytes_of("soloist"), "0000644")
+    strum.sim.entry(mut tar, "soloist", body, "0000555")
+    strum.sim.entry(mut tar, "zzz", body, "0000644")
+    for step in [1u64, 100u64, 512u64, 5000u64] {
+        let u = Unpack { name: "soloist" }
+        let out: Vec<u8> = []
+        let at = 0u64
+        while at < tar.len() { let to = std.num.min(at + step, tar.len()); u.feed(tar[at..to], mut out); at = to }
+        assert u.whole() && out.len() == body.len()
+        for i in 0..body.len() { if out[i] != body[i] { assert false } }
+    }
+    let half = Unpack { name: "soloist" }
+    let out: Vec<u8> = []
+    half.feed(tar[0..1800], mut out)
+    assert !half.whole()
+}
+test "the quality setting joins the ones already there" {
+    let once = prefer("app.x=1\naudio.play_bitrate_enumeration=2\n")
+    assert once.starts_with("app.x=1\n") && once.contains("audio.play_bitrate_enumeration=4\n") && !once.contains("=2")
+    assert prefer(once) == once
+}

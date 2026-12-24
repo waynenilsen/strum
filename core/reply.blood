@@ -112,7 +112,7 @@ priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
         .Speakers => {
             let d = std.json.decode<strum.wire.Devices>(body)?
             s.speakers = [Speaker { id: "", name: HERE, active: s.here }]
-            for x in d.devices { if x.id is .Some(id) { s.speakers.push(Speaker { id: id.clone(), name: x.name.clone(), active: x.is_active && !s.here }) } }
+            for x in d.devices { if x.id is .Some(id) { if id == s.me { continue }; s.speakers.push(Speaker { id: id.clone(), name: x.name.clone(), active: x.is_active && !s.here }) } }
         }
         .Liked(uri) => {
             let yes = std.json.decode<Vec<bool>>(body)?
@@ -189,7 +189,11 @@ pub fn page_call(c: Card, from: u64) -> strum.wire.Call { if c.is_album { strum.
 pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: ui.Cmds<Msg>) {
     if status >= 200 && status < 300 {
         // 204 is Spotify's "nothing is playing".
-        if body.is_empty() { return }
+        if body.is_empty() {
+            // So the next song plays here.
+            if want is .Player && !s.here && !s.settling { s.here = true; s.playing = false; s.speaker = HERE }
+            return
+        }
         try { land(mut s, want, body)? } catch { std.json.Bad { .. } => s.say("Spotify sent something Strum can't read", mut cmds) }
         return
     }
@@ -199,6 +203,23 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
         if status == 0 || status >= 500 || status == 429 { s.searched = true; s.search_cut = true; return }
     }
     if want is .Told(call) {
+        if s.here && s.starting {
+            s.settling = false
+            // A computer that has just come up takes Spotify a moment to notice.
+            if status == 404 && s.tries < 8 {
+                s.tries += 1
+                s.pending = .Some(call.clone())
+                s.orders.push(.Say(deck_do("activate")))
+                cmds.after(std.time.millis(1000), .Again(s.start_no))
+                return
+            }
+            cannot(mut s, if status == 404 { "Spotify can’t see this computer yet. Try again in a moment." }
+                else if status == 403 { "Spotify won’t play that here" }
+                else if status == 0 { "Can’t reach Spotify" }
+                else if status == 429 { "Spotify asks to slow down. Try again soon." }
+                else { "Spotify had a problem (${status})" }, mut cmds)
+            return
+        }
         if status == 404 {
             if call.path == "/me/player/play" { s.pending = .Some(call.clone()) }
             s.playing = false

@@ -12,11 +12,11 @@ pub struct Sim {
     pub count: u64 = 0
     /// Where this server is reached, for the addresses in its answers.
     pub base: str
-    pub ap: str
     /// How long access tokens last.
     pub life: u64 = 3600
-    /// Every audio file as it is served, encrypted, by file id.
-    pub files: std.Map<str, Vec<u8>> = std.Map.new<str, Vec<u8>>()
+    /// The program handed out as Soloist, and the archive it goes in.
+    pub program: Vec<u8> = []
+    pub archive: Vec<u8> = []
     pub covers: std.Map<str, Vec<u8>> = std.Map.new<str, Vec<u8>>()
 }
 
@@ -87,7 +87,7 @@ priv fn Sim.decide(mut s: Sim, body: str) -> Res {
     if s.wrong(query) is .Some(r) { return r }
     let back = form(query, "redirect_uri")
     let state = form(query, "state")
-    let tail = if state.is_empty() { "" } else { "&state=${strum.play.enc(state)}" }
+    let tail = if state.is_empty() { "" } else { "&state=${enc(state)}" }
     let join = if back.contains("?") { "&" } else { "?" }
     if form(body, "do") != "agree" { return go("${back}${join}error=access_denied${tail}") }
     let user = form(body, "user")

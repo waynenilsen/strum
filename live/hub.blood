@@ -1,5 +1,4 @@
-/// What the threads share: orders going out from the screen, tracks on their way to the speaker,
-/// and news coming back. Each thread sleeps until its bell rings.
+/// What the threads share: orders going out from the screen, and news coming back. Each thread sleeps until its bell rings.
 /// (A bare `fn` is for this package and its tests; what other packages may use is `pub`.)
 namespace strum.live
 
@@ -25,48 +24,6 @@ priv fn Bell.close(move b: Bell) needs { std.sys.Net } {
     std.sys.Net.close(move heard) ?? ()
 }
 
-/// A stretch of a track's audio, decrypted.
-@derive(std.Default)
-struct Piece {
-    data: Vec<u8>
-    /// Only the headers matter: what follows comes from elsewhere in the file.
-    headers: bool = false
-}
-
-/// One track on its way to the speaker.
-@derive(std.Default)
-struct Reel {
-    /// Tells this playing of the track from every other.
-    no: u64 = 0
-    uri: str = ""
-    from_ms: u64 = 0
-    pieces: Vec<Piece> = []
-    held: u64 = 0
-    /// Everything has been loaded.
-    whole: bool = false
-}
-
-pub enum Event {
-    /// Where the playing track is, as of now.
-    At { uri: str, ms: u64, playing: bool }
-    /// The next track has begun by itself.
-    Turned { uri: str }
-    /// The last track finished and nothing followed.
-    Over
-    /// This track can't be played.
-    Bad { uri: str, why: str }
-    /// Something is wrong with the connection or the speaker; playing has stopped.
-    Trouble(str)
-    /// Spotify wants a separate sign-in before this computer can play.
-    Allow
-    /// The browser should open this address.
-    Browser(str)
-    /// Signing in stopped, and why.
-    Failed(str)
-    SignedIn
-    SignedOut(str)
-}
-
 /// A web request for one of the workers. With `px` it's a picture, wanted no more than that many pixels across.
 pub struct Job { pub no: u64, pub method: str, pub url: str, pub body: str = "", pub token: bool = true, pub px: u64 = 0 }
 /// An answer. A picture comes as RGBA, `side` across.
@@ -79,13 +36,14 @@ struct Desk {
     renewing: bool = false
     /// The sign-in attempt that counts; older ones give up.
     attempt: u64 = 0
-    cur: Reel = Reel {}
-    after: Reel = Reel {}
-    next: str = ""
-    count: u64 = 0
-    playing: bool = false
-    volume: f32 = 0.8f32
-    events: Vec<Event> = []
+    /// Commands for Soloist, a new key for it, another try, and forgetting the account it plays for.
+    words: Vec<str> = []
+    key: str = ""
+    again: bool = false
+    forget: bool = false
+    /// Soloist has stopped, with this exit code.
+    over: Option<i32> = .None
+    events: Vec<strum.Heard> = []
     done: Vec<Done> = []
 }
 
@@ -93,37 +51,36 @@ pub struct Live {
     /// Where a simulated Spotify is, or empty for the real one.
     priv sim: str
     priv path: str
-    /// Where the sound server listens, and where its shared secret may be.
-    priv speaker: str
-    priv cookies: Vec<str>
+    /// Where Soloist and all it keeps are.
+    priv den: str
+    priv chip: u8
     priv desk: std.sync.Mutex<Desk>
     priv screen: Bell
-    priv load: Bell
     priv air: Bell
     priv jobs: std.sync.Channel<Job>
-    /// Client IDs to sign in through; an empty one is for playback alone.
+    /// Client IDs to sign in through, and pages to open in the browser.
     priv doors: std.sync.Channel<str>
+    /// How loud Soloist should start, each time it's to be started.
+    priv starts: std.sync.Channel<u64>
 }
 
-pub fn Live.new(sim: str, path: str, move session: Session) -> Live needs { std.sys.Unix, std.sys.Net, std.sys.Env } fails { std.sys.IoError } {
+pub fn Live.new(sim: str, path: str, den: str, move session: Session) -> Live needs { std.sys.Unix, std.sys.Net, std.sys.Env } fails { std.sys.IoError } {
     let screen = Bell.new()?
     errdefer screen.close()
-    let load = Bell.new()?
-    errdefer load.close()
     let air = Bell.new()?
     Live {
-        sim: sim.clone(), path: path.clone(), speaker: speaker_path(), cookies: cookie_paths(), desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
-        screen: move screen, load: move load, air: move air, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0)
+        sim: sim.clone(), path: path.clone(), den: den.clone(), chip: chip(), desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
+        screen: move screen, air: move air, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0), starts: std.sync.Channel.new<u64>(0)
     }
 }
 pub fn Live.close(move l: Live) needs { std.sys.Net } {
-    let Live { desk, screen, load, air, jobs, doors, .. } = move l
+    let Live { desk, screen, air, jobs, doors, starts, .. } = move l
     let _ = std.sync.Mutex.into_inner(move desk)
     screen.close()
-    load.close()
     air.close()
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move doors)
+    std.sync.Channel.release(move starts)
 }
 /// Readable when there is news.
 pub fn Live.fd(l: Live) -> i32 { l.screen.fd() }
@@ -132,7 +89,7 @@ pub fn Live.quit(l: Live) needs { std.sys.Net } {
     l.desk.with { mut d => d.quit = true }
     std.sync.Channel.close(l.jobs)
     std.sync.Channel.close(l.doors)
-    l.load.ring()
+    std.sync.Channel.close(l.starts)
     l.air.ring()
 }
 
@@ -145,12 +102,12 @@ fn Live.through(l: Live, url: str) -> str {
     if l.sim.is_empty() || !url.starts_with("https://") { url.clone() } else { "${l.sim}/${url[8..url.len()]}" }
 }
 
-fn Live.tell(l: Live, move e: Event) needs { std.sys.Net } {
+fn Live.tell(l: Live, move e: strum.Heard) needs { std.sys.Net } {
     l.desk.with { mut d => d.events.push(move e) }
     l.screen.ring()
 }
 /// Everything that has happened since last asked.
-pub fn Live.news(l: Live) -> (Vec<Event>, Vec<Done>) needs { std.sys.Net } {
+pub fn Live.news(l: Live) -> (Vec<strum.Heard>, Vec<Done>) needs { std.sys.Net } {
     l.screen.hush()
     l.desk.with { mut d => (std.mem.take(mut d.events), std.mem.take(mut d.done)) }
 }
@@ -160,41 +117,13 @@ pub fn Live.news(l: Live) -> (Vec<Event>, Vec<Done>) needs { std.sys.Net } {
 /// Hands a web request to whichever worker is free.
 pub fn Live.ask(l: Live, move j: Job) { let _ = l.jobs.send(move j) }
 
-/// Plays `uri` from `ms`, then `next` unless it's empty.
-pub fn Live.play(l: Live, uri: str, ms: u64, next: str, playing: bool = true) needs { std.sys.Net } {
-    l.desk.with { mut d =>
-        d.count += 1
-        d.cur = Reel { no: d.count, uri: uri.clone(), from_ms: ms }
-        d.after = Reel {}
-        d.next = next.clone()
-        d.playing = playing
-    }
-    l.load.ring()
-    l.air.ring()
-}
-pub fn Live.follow(l: Live, next: str) needs { std.sys.Net } {
-    l.desk.with { mut d =>
-        d.next = next.clone()
-        if d.after.uri != next { d.after = Reel {} }
-    }
-    l.load.ring()
-}
-pub fn Live.pause(l: Live, on: bool) needs { std.sys.Net } {
-    l.desk.with { mut d => d.playing = !on }
-    l.air.ring()
-}
-pub fn Live.loud(l: Live, v: f32) needs { std.sys.Net } {
-    l.desk.with { mut d => d.volume = v }
-    l.air.ring()
-}
+/// Passes a command to Soloist, if it's there to take it.
+pub fn Live.say(l: Live, move word: str) needs { std.sys.Net } { l.desk.with { mut d => d.words.push(move word) }; l.air.ring() }
+/// Plays by this key from now on.
+pub fn Live.use_key(l: Live, key: str) needs { std.sys.Net } { l.desk.with { mut d => d.key = key.clone() }; l.air.ring() }
+pub fn Live.again(l: Live) needs { std.sys.Net } { l.desk.with { mut d => d.again = true }; l.air.ring() }
 /// Starts signing in; what comes of it is news.
 pub fn Live.begin(l: Live, client: str) { l.give_up(); let _ = l.doors.send(client.clone()) }
+pub fn Live.show_page(l: Live, url: str) { let _ = l.doors.send(url.clone()) }
 pub fn Live.give_up(l: Live) { l.desk.with { mut d => d.attempt += 1 } }
-/// Lets go of the speaker and the track.
-pub fn Live.stop(l: Live) needs { std.sys.Net } {
-    l.desk.with { mut d => d.count += 1; d.cur = Reel {}; d.after = Reel {}; d.next = ""; d.playing = false }
-    l.load.ring()
-    l.air.ring()
-}
-
 priv fn nap(d: std.time.Duration) needs { std.sys.Clock } { std.sys.Clock.sleep(d) }

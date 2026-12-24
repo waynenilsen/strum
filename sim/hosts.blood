@@ -1,0 +1,60 @@
+/// Which of Spotify's hosts a request is for, the covers, and Soloist's download.
+namespace strum.sim
+
+pub fn Sim.answer(mut s: Sim, q: Req) -> Res {
+    match q.host {
+        "accounts.spotify.com" => s.accounts(q),
+        "api.spotify.com" => s.api(q),
+        "i.scdn.co" => s.image(q),
+        "soloist-builds.spotifycdn.com" => s.builds(q),
+        _ => nothing(404),
+    }
+}
+
+priv fn Sim.image(mut s: Sim, q: Req) -> Res {
+    let name = q.path.replace("/image/", "")
+    let parts = name.split("-")
+    let side = std.num.parse_u64(parts[0]) ?? 0
+    if parts.len() != 2 || (side != 640 && side != 300 && side != 64) { return nothing(404) }
+    if s.covers.get_cloned_str(name) is .None { s.covers.insert(name.clone(), cover(parts[1], side)) }
+    let r = Res { kind: "image/jpeg", headers: [("Cache-Control", "public, max-age=31536000")] }
+    if s.covers.get_cloned_str(name) is .Some(b) { r.body = b }
+    r
+}
+
+/// Soloist as Spotify hands it out, except that the program inside is `s.program`.
+priv fn Sim.builds(mut s: Sim, q: Req) -> Res {
+    if !q.path.starts_with("/soloist_release_") || !q.path.ends_with(".tar.gz") { return nothing(403) }
+    if s.db.trips("soloist-gone") { return nothing(403) }
+    if s.archive.len() == 0 {
+        let tar: Vec<u8> = []
+        entry(mut tar, "CHANGELOG.md", bytes_of("# Changelog\n"), "0000644")
+        entry(mut tar, "soloist", s.program, "0000555")
+        for _ in 0..1024 { tar.push(0u8) }
+        s.archive = std.compress.gzip.compress_level(tar, 1u8)
+    }
+    let r = Res { kind: "application/gzip", body: s.archive.clone() }
+    if s.db.trips("soloist-cut") { r.cut = .Some(r.body.len() / 2) }
+    if s.db.trips("soloist-damaged") { let n = r.body.len() / 2; for i in n..std.num.min(n + 64, r.body.len()) { r.body[i] = r.body[i] ^ 0xffu8 } }
+    r
+}
+priv fn field(mut h: Vec<u8>, at: u64, text: str) { for i in 0..text.len() { h[at + i] = text.byte(i) } }
+priv fn octal(n: u64, digits: u64) -> str {
+    let out: Vec<u8> = []
+    for i in 0..digits { out.push('0' + ((n >> (3 * (digits - 1 - i))) & 7).to_u8()) }
+    std.text.from_utf8_lossy(out)
+}
+/// Adds one file to a tar archive.
+pub fn entry(mut tar: Vec<u8>, name: str, data: Vec<u8>, mode: str) {
+    let h: Vec<u8> = []
+    for _ in 0..512 { h.push(0u8) }
+    field(mut h, 0, name); field(mut h, 100, mode); field(mut h, 108, "0000000"); field(mut h, 116, "0000000")
+    field(mut h, 124, octal(data.len(), 11)); field(mut h, 136, octal(946684800, 11)); field(mut h, 148, "        ")
+    field(mut h, 156, "0"); field(mut h, 257, "ustar"); field(mut h, 263, "00")
+    let sum = 0u64
+    for b in h { sum += b.to_u64() }
+    field(mut h, 148, octal(sum, 6)); h[154] = 0u8
+    tar.push_bytes(h)
+    tar.push_bytes(data)
+    for _ in 0..(512 - data.len() % 512) % 512 { tar.push(0u8) }
+}

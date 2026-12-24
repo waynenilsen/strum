@@ -3,8 +3,8 @@ namespace strum.sim
 
 const HELP: str = "strum-sim: a stand-in Spotify for testing Strum
 
-  seed --music DIR           start a new database from the open recordings in DIR
-  serve [--port N] [--ap-port N] [--life SECONDS]
+  seed                       start a new database
+  serve [--port N] [--life SECONDS]
                              run it; --life is how long access tokens last
   users | tracks [WORDS] | playlists | faults
                              show what's in the database
@@ -14,15 +14,16 @@ const HELP: str = "strum-sim: a stand-in Spotify for testing Strum
   lock ID | unlock ID        make a track unavailable, or available again
   expire [USER]              every access token stops working now
   revoke [USER]              refresh tokens too: they have to sign in again
+  key USER                   a new Soloist key of the listener's
+  pair USER                  pick Soloist in the listener's Spotify app
   play USER URI | pause USER | now USER
                              what the listener's other speaker is doing
   browse URL USER PASSWORD agree|cancel
                              sign in the way a person with a browser would
   stop                       shut the server down
   fault NAME [TIMES]         make something go wrong, or NAME 0 to stop:
-      rate-limit server-error garbage slow token-error login5-refused puzzle
-      spclient-error cdn-error cdn-cut ap-refused ap-drop key-refused
-      own-app-refused (only a separate playback sign-in may play)
+      rate-limit server-error garbage slow token-error unlisted
+      soloist-gone soloist-cut soloist-damaged soloist-expired soloist-crash soloist-offline
 
 Every command takes --db FILE (default strum-sim.db) and works while the server runs.
 "
@@ -32,9 +33,6 @@ priv struct Conn {
     tag: u64
     inbox: std.bytes.Bytes
     out: std.bytes.Bytes
-    /// This is a player's connection to the access point, not a web request.
-    player: bool
-    ap: Ap
     closing: bool
     hold: u64
     writing: bool
@@ -83,6 +81,8 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc } {
         let args: Vec<str> = []
         for a in std.os.args_bytes() { args.push(std.text.from_utf8_lossy(a.view_of())) }
+        let me = std.sys.Process.self_path() ?? ""
+        if me.ends_with("/soloist") { return stand_in(args, me) }
         if args.len() == 0 { say(HELP); return 2 }
         let path = option(args, "--db", "strum-sim.db")
         try { run(args, path)? } catch {
@@ -92,14 +92,14 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+priv fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let db = Db.new()
     let seen = 0u64
     if args[0] == "seed" {
-        seed(mut db, option(args, "--music", "music"))?
+        seed(mut db)
         std.sys.Fs.write(path, [])?
         catch_up(mut db, path, mut seen)?
-        say("${db.tracks.all().len()} tracks in ${path}; sign in as demo / demo, app ${APP}")
+        say("${db.tracks.all().len()} tracks in ${path}; sign in as demo / demo, app ${APP}, Soloist key ${KEY}")
         return 0
     }
     if args[0] == "browse" {
@@ -128,6 +128,8 @@ priv fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
             db.put("playlist", id, std.json.encode(Playlist { id: id.clone(), name: two, owner: one, about: "", tracks: ids }))
             say("spotify:playlist:${id}")
         },
+        "key" => { let k = "sk-${hex(std.crypto.sha1("${one} ${now}"))}"; db.put("key", k, std.json.encode(Owner { user: one })); say(k) },
+        "pair" => db.put("pair", "next", std.json.encode(Owner { user: one })),
         "stop" => db.put("fault", "stop", std.json.encode(Fault { left: 1 })),
         "lock" => lock(mut db, one, true),
         "unlock" => lock(mut db, one, false),
@@ -135,10 +137,9 @@ priv fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         "revoke" => {
             for k in db.accesses.index.keys() { if db.accesses.get(k) is .Some(g) { if one.is_empty() || one.starts_with("--") || g.user == one { db.put("access", k, "-") } } }
             for k in db.refreshes.index.keys() { if db.refreshes.get(k) is .Some(g) { if one.is_empty() || one.starts_with("--") || g.user == one { db.put("refresh", k, "-") } } }
-            for k in db.credentials.index.keys() { if db.credentials.get(k) is .Some(g) { if one.is_empty() || one.starts_with("--") || g.user == one { db.put("credential", k, "-") } } }
         },
         "play" => {
-            let s = Sim { db: move db, now, seed: [], base: "", ap: "" }
+            let s = Sim { db: move db, now, seed: [], base: "" }
             let p = s.settle(one)
             for d in s.db.devices.all() { if d.user == one && p.device.is_empty() { p.device = d.id.clone() } }
             p.context = if two.contains(":track:") { "" } else { two.clone() }
@@ -169,12 +170,12 @@ priv fn lock(mut db: Db, uri: str, on: bool) {
 }
 
 /// Takes one waiting connection. False when there are none.
-priv fn welcome(door: std.os.Fd, player: bool, mut p: std.sys.Poller, mut conns: Vec<Conn>, mut tags: u64) -> bool needs { std.sys.Poll, std.os.Libc } {
+priv fn welcome(door: std.os.Fd, mut p: std.sys.Poller, mut conns: Vec<Conn>, mut tags: u64) -> bool needs { std.sys.Poll, std.os.Libc } {
     try {
         let fd = std.os.accept_nonblocking(door)?
         tags += 1
         std.sys.Poll.register(mut p, fd.borrow().raw_fd(), std.sys.Token { raw: tags }, std.sys.Interest.of(.Readable)) ?? ()
-        conns.push_linear(Conn { fd: move fd, tag: tags, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), player, ap: Ap.new(), closing: false, hold: 0, writing: false })
+        conns.push_linear(Conn { fd: move fd, tag: tags, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), closing: false, hold: 0, writing: false })
         true
     } catch { std.os.Errno { .. } => false }
 }
@@ -186,29 +187,23 @@ priv fn hang_up(move conns: Vec<Conn>) needs { std.sys.Fs } {
     }
 }
 
-priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let port = std.num.parse_u64(option(args, "--port", "7777")) ?? 7777
-    let ap_port = std.num.parse_u64(option(args, "--ap-port", "7778")) ?? 7778
     let seen = from
     let s = Sim {
         db: move db, now: 0, seed: std.sys.Random.bytes(32)?
-        base: "http://127.0.0.1:${port}", ap: "127.0.0.1:${ap_port}"
+        base: "http://127.0.0.1:${port}", program: itself(path)?
         life: std.num.parse_u64(option(args, "--life", "3600")) ?? 3600
     }
-    s.stock()?
     // Whoever stopped the last server didn't mean this one.
     s.db.put("fault", "stop", "-")
     let home = 0x7f000001u32
     let web = std.os.tcp_listen(home, port.to_u16(), 64i32)?
     defer std.sys.Fs.close(move web) ?? ()
-    let ap = std.os.tcp_listen(home, ap_port.to_u16(), 64i32)?
-    defer std.sys.Fs.close(move ap) ?? ()
     std.os.set_nonblocking(web)?
-    std.os.set_nonblocking(ap)?
     let p = std.sys.Poll.open()?
     std.sys.Poll.register(mut p, web.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-    std.sys.Poll.register(mut p, ap.borrow().raw_fd(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
-    std.sys.Stdio.eprintln("simulated Spotify at ${s.base}, access point at ${s.ap}")
+    std.sys.Stdio.eprintln("simulated Spotify at ${s.base}")
     let conns = Vec.new_linear<Conn>()
     defer hang_up(move conns)
     let tags = 10u64
@@ -220,11 +215,8 @@ priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys
         s.now = std.sys.Clock.wall().ns.to_u64() / 1000000
         catch_up(mut s.db, path, mut seen)?
         for e in events {
-            if e.token.raw == 1 { while welcome(web, false, mut p, mut conns, mut tags) {} }
-            if e.token.raw == 2 { while welcome(ap, true, mut p, mut conns, mut tags) {} }
+            if e.token.raw == 1 { while welcome(web, mut p, mut conns, mut tags) {} }
         }
-        let dropped = conns.len() > 0 && s.db.faults.get("ap-drop") is .Some(_)
-        let hung = false
         let i = 0u64
         while i < conns.len() {
             let gone = false
@@ -237,17 +229,9 @@ priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys
                         std.os.Errno { code } => { if code != std.os.EAGAIN { gone = true }; break },
                     }
                     if n == 0 { gone = true; break }
-                    if conns[i].player { conns[i].ap.feed(mut s, buf[0..n]) } else { conns[i].inbox.push_bytes(buf[0..n]) }
+                    conns[i].inbox.push_bytes(buf[0..n])
                 }
             }
-            if conns[i].player {
-                conns[i].ap.tick(s.now)
-                let words = conns[i].ap.out.clone()
-                conns[i].out.push_bytes(words)
-                conns[i].ap.out.clear()
-                if conns[i].ap.over() { conns[i].closing = true }
-                if dropped && !conns[i].ap.user.is_empty() { gone = true; hung = true }
-            } else {
                 while !conns[i].closing {
                     match read_request(mut conns[i].inbox) {
                         .Ok { value } => {
@@ -261,7 +245,6 @@ priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys
                         .Err { .. } => { conns[i].closing = true },
                     }
                 }
-            }
             while !gone && conns[i].out.len() > 0 && s.now >= conns[i].hold {
                 let n = 0u64
                 try { n = std.os.send(conns[i].fd, conns[i].out.view_of())? } catch {
@@ -283,7 +266,75 @@ priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys
                 } catch { std.NotFound { .. } => {} }
             } else { i += 1 }
         }
-        if hung { let _ = s.db.trips("ap-drop") }
         catch_up(mut s.db, path, mut seen)?
     }
+}
+
+const TAIL: str = "\nstrum-sim-database="
+/// This very program, with the database's place written at its end: handed out as Soloist, it finds
+/// its way back.
+priv fn itself(db: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let b = std.sys.Fs.read(std.sys.Process.self_path()?)?
+    b.push_bytes("${TAIL}${std.sys.Fs.resolve(db)?}")
+    b
+}
+
+/// `soloist ...`: started from a program of that name.
+priv fn stand_in(args: Vec<str>, me: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.os.Libc } {
+    if args.len() > 0 && args[0] == "setup-api-key" {
+        let line = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut line) ?? 0
+        let (code, words) = setup_api_key(option(args, "-D", "."), std.text.from_utf8_lossy(line.view_of()))
+        say(words)
+        return code
+    }
+    try {
+        let b = std.sys.Fs.read(me)?
+        let end = std.text.from_utf8_lossy(b[b.len() - std.num.min(b.len(), 4096)..b.len()]).split(TAIL)
+        run_soloist(args, end[end.len() - 1])?
+    } catch {
+        std.sys.IoError { path, .. } => { say("Error: trouble with ${path}"); 1 },
+        std.os.Errno { code } => { say("Error: system error ${code}"); 1 },
+    }
+}
+priv linear struct Peer { fd: std.os.Fd }
+priv fn run_soloist(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let db = Db.new()
+    let seen = 0u64
+    catch_up(mut db, path, mut seen)?
+    let s = Sim { db: move db, now: std.sys.Clock.wall().ns.to_u64() / 1000000, seed: [], base: "" }
+    let stop = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
+    defer stop.close() ?? ()
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    defer std.sys.Net.close(move door) ?? ()
+    std.sys.Net.set_nonblocking(door, true)?
+    let d = match Soloist.start(mut s, args, std.sys.Net.local_port(door)?.to_u64(), std.sys.Process.pid().to_u64()) {
+        .Ok { value } => value,
+        .Err { error } => { let (code, words) = error; catch_up(mut s.db, path, mut seen)?; say(words); return code },
+    }
+    let peers = Vec.new_linear<Peer>()
+    defer peers.drain_with { move p => let Peer { fd } = move p; std.sys.Net.close(move fd) ?? () }
+    loop {
+        for line in std.mem.take(mut d.log) { say("2026-12-24 00:00:00.000: ${line}") }
+        catch_up(mut s.db, path, mut seen)?
+        if std.sys.Signals.wait(stop, .Some(40000000u64))? is .Some(_) { break }
+        s.now = std.sys.Clock.wall().ns.to_u64() / 1000000
+        catch_up(mut s.db, path, mut seen)?
+        try { let fd = std.sys.Net.accept_nonblocking(door)?; peers.push_linear(Peer { fd: move fd }); d.ears.push(Ear {}) } catch { std.sys.IoError { .. } => () }
+        for i in 0..peers.len() {
+            if d.ears[i].closing { continue }
+            let got = std.bytes.Bytes.new()
+            let n = try { std.sys.Net.recv_upto(peers[i].fd, mut got, 65536)? } catch { std.sys.IoError { .. } => continue }
+            if n == 0 { d.ears[i].closing = true } else { d.hear(mut s, i, got.view_of()) }
+        }
+        if !d.tick(mut s) { catch_up(mut s.db, path, mut seen)?; return 1 }
+        for i in 0..peers.len() {
+            if d.ears[i].out.len() > 0 && !d.ears[i].closing { std.sys.Net.send(peers[i].fd, d.ears[i].out.view_of()) ?? () }
+            d.ears[i].out.clear()
+        }
+    }
+    say("2026-12-24 00:00:00.000: shutting down")
+    d.stop(mut s)
+    catch_up(mut s.db, path, mut seen)?
+    0
 }

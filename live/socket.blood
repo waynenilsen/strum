@@ -1,0 +1,71 @@
+/// The client's side of a WebSocket (RFC 6455), for the one server on this computer Strum talks to.
+namespace strum.live
+
+const TEXT: u8 = 1u8
+const CLOSE: u8 = 8u8
+const PING: u8 = 9u8
+const PONG: u8 = 10u8
+/// More than any message Soloist has reason to send.
+const MOST: u64 = 16777216
+
+enum Word { Text(str), Ping(Vec<u8>), Over, Nothing }
+
+struct Talk { got: std.bytes.Bytes = std.bytes.Bytes.new(), part: Vec<u8> = [], open: bool = false, priv key: str = "" }
+
+/// Starts a conversation: this goes to the server first. `chance` is 16 random bytes.
+fn Talk.begin(chance: [u8], port: u64) -> (Talk, str) {
+    let key = std.enc.base64_str(chance, .Standard)
+    let hello = "GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    (Talk { key }, hello)
+}
+
+/// One whole message for the server. Clients scramble theirs, with a new mask each time.
+fn frame(op: u8, data: [u8], mask: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x80u8 | op]
+    let n = data.len
+    if n < 126 { out.push(0x80u8 | n.to_u8()) }
+    else if n < 65536 { out.push(0xfeu8); out.push((n >> 8).to_u8()); out.push((n & 255).to_u8()) }
+    else { out.push(0xffu8); for i in 0..8 { out.push(((n >> (56 - 8 * i)) & 255).to_u8()) } }
+    out.push_bytes(mask[0..4])
+    for i in 0..n { out.push(data[i] ^ mask[i % 4]) }
+    out
+}
+
+/// The next thing the server said, out of the bytes that have come so far.
+fn Talk.next(mut t: Talk) -> Word {
+    if !t.open {
+        let raw = std.text.from_utf8_lossy(t.got.view_of())
+        if !raw.contains("\r\n\r\n") { return if t.got.len() > 16384 { .Over } else { .Nothing } }
+        let head = raw.split("\r\n\r\n")[0].clone()
+        let want = std.enc.base64_str(std.crypto.sha1("${t.key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"), .Standard)
+        if !head.starts_with("HTTP/1.1 101") || !head.contains(want) { return .Over }
+        t.got.consume(head.len() + 4)
+        t.open = true
+    }
+    loop {
+        let have = t.got.len()
+        if have < 2 { return .Nothing }
+        let b = t.got.view_of()
+        let (first, second) = (b[0], b[1])
+        let n = (second & 0x7fu8).to_u64()
+        let from = 2u64
+        if n == 126 { from = 4 } else if n == 127 { from = 10 }
+        if have < from { return .Nothing }
+        if from > 2 { n = 0; for i in 2..from { n = (n << 8) | b[i].to_u64() } }
+        // A server never masks what it sends.
+        if second & 0x80u8 != 0u8 || n > MOST { return .Over }
+        if have < from + n { return .Nothing }
+        let data = b[from..from + n].to_vec()
+        t.got.consume(from + n)
+        match first & 0x0fu8 {
+            PING => return .Ping(data),
+            PONG => {},
+            CLOSE => return .Over,
+            _ => {
+                t.part.push_bytes(data)
+                if t.part.len() > MOST { return .Over }
+                if first & 0x80u8 != 0u8 { let all = std.mem.take(mut t.part); return .Text(std.text.from_utf8_lossy(all)) }
+            },
+        }
+    }
+}

@@ -12,13 +12,6 @@ pub const PORT: u16 = 8898u16
     priv refresh: str = ""
     /// Milliseconds since 1970.
     priv expires: u64 = 0
-    /// This computer, as Spotify knows it.
-    pub device: str = ""
-    /// The account's name and the reusable secret for playback, once it has played.
-    priv user: str = ""
-    priv secret: str = ""
-    /// An access token from a sign-in for playback alone, until it has been used.
-    priv playback: str = ""
     /// How loud it was left, in percent.
     pub loud: Option<u64> = .None
 }
@@ -39,13 +32,12 @@ pub struct Attempt { pub url: str, pub client: str, priv verifier: str, priv sta
 
 pub fn wall_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1000000 }
 priv fn chance(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(n)?, .UrlNoPad) }
-pub fn new_device() -> str needs { std.sys.Random } fails { std.os.Errno } { strum.play.hex(std.sys.Random.bytes(20)?) }
 
 pub fn Live.attempt(l: Live, client: str, scopes: str) -> Attempt needs { std.sys.Random } fails { std.os.Errno } {
     let verifier = chance(48)?
     let state = chance(16)?
     let challenge = std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
-    let q = "client_id=${strum.play.enc(client)}&response_type=code&redirect_uri=${strum.play.enc(REDIRECT)}&scope=${strum.play.enc(scopes)}&state=${state}&code_challenge=${challenge}&code_challenge_method=S256"
+    let q = "client_id=${strum.wire.enc(client)}&response_type=code&redirect_uri=${strum.wire.enc(REDIRECT)}&scope=${strum.wire.enc(scopes)}&state=${state}&code_challenge=${challenge}&code_challenge_method=S256"
     Attempt { url: "${l.at("accounts.spotify.com", "/authorize")}?${q}", client: client.clone(), verifier, state }
 }
 
@@ -141,9 +133,9 @@ priv fn Live.ask_tokens(l: Live, body: str) -> Tokens needs { http.Client } fail
 }
 
 /// Trades the browser's code for tokens.
-pub fn Live.finish(l: Live, a: Attempt, code: str, device: str) -> Session needs { http.Client, std.sys.Clock } fails { AuthError } {
-    let t = l.ask_tokens("grant_type=authorization_code&code=${strum.play.enc(code)}&redirect_uri=${strum.play.enc(REDIRECT)}&client_id=${strum.play.enc(a.client)}&code_verifier=${a.verifier}")?
-    Session { client: a.client.clone(), access: t.access_token.clone(), refresh: t.refresh_token ?? "", expires: wall_ms() + (t.expires_in ?? 3600) * 1000, device: device.clone() }
+pub fn Live.finish(l: Live, a: Attempt, code: str) -> Session needs { http.Client, std.sys.Clock } fails { AuthError } {
+    let t = l.ask_tokens("grant_type=authorization_code&code=${strum.wire.enc(code)}&redirect_uri=${strum.wire.enc(REDIRECT)}&client_id=${strum.wire.enc(a.client)}&code_verifier=${a.verifier}")?
+    Session { client: a.client.clone(), access: t.access_token.clone(), refresh: t.refresh_token ?? "", expires: wall_ms() + (t.expires_in ?? 3600) * 1000 }
 }
 
 /// An access token good for a minute at least, renewed if need be. `stale` is one Spotify just turned
@@ -166,7 +158,7 @@ fn Live.access(l: Live, stale: str) -> str needs { http.Client, std.sys.Clock, s
     }
     // Whatever happens, let the others go on.
     defer l.desk.with { mut d => d.renewing = false }
-    let t = try { l.ask_tokens("grant_type=refresh_token&refresh_token=${strum.play.enc(s.refresh)}&client_id=${strum.play.enc(s.client)}")? } catch {
+    let t = try { l.ask_tokens("grant_type=refresh_token&refresh_token=${strum.wire.enc(s.refresh)}&client_id=${strum.wire.enc(s.client)}")? } catch {
         AuthError.Refused { why } => {
             l.sign_out("Spotify has signed you out. Sign in again.")
             fail AuthError.Refused { why }
@@ -194,10 +186,12 @@ pub fn Live.sign_in(l: Live, s: Session) needs { std.sys.Fs, std.sys.Net } fails
 /// Forgets the account, here and on disk. `why` is shown, unless it's empty.
 pub fn Live.sign_out(l: Live, why: str) needs { std.sys.Fs, std.sys.Net } {
     let left = l.desk.with { mut d =>
-        d.session = Session { client: d.session.client.clone(), device: d.session.device.clone(), loud: d.session.loud }
+        d.session = Session { client: d.session.client.clone(), loud: d.session.loud }
         d.session.clone()
     }
-    l.stop()
+    // The next account shouldn’t play by this one’s key.
+    l.desk.with { mut d => d.forget = true }
+    l.air.ring()
     save(l.path, left) ?? ()
     l.tell(.SignedOut(why.clone()))
 }
@@ -223,29 +217,18 @@ pub fn Live.remember(l: Live, loud: u64) needs { std.sys.Fs } {
     let now = l.desk.with { mut d => d.session.loud = .Some(loud); d.session.clone() }
     save(l.path, now) ?? ()
 }
-/// Keeps a sign-in made only for playback alongside the main one, for the access point to use once.
-pub fn Live.allow(l: Live, s: Session) needs { std.sys.Fs, std.sys.Net } {
-    let now = l.desk.with { mut d =>
-        d.session.playback = s.access.clone()
-        d.session.secret = ""
-        d.session.clone()
-    }
-    save(l.path, now) ?? ()
-    l.tell(.SignedIn)
-}
-
 /// The thread that signs in, one attempt at a time.
 pub fn Live.signing(l: Live, scopes: str) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } {
     loop {
         let client = try { l.doors.recv()? } catch { std.sync.ChannelClosed { .. } => return }
-        let (no, device) = l.desk.with { mut d => (d.attempt, d.session.device.clone()) }
-        let playback = client.is_empty()
+        if client.starts_with("https://") { open_browser(client); continue }
+        let no = l.desk.with { mut d => d.attempt }
         try {
-            let a = l.attempt(if playback { strum.play.DESKTOP } else { client }, if playback { "streaming" } else { scopes })?
+            let a = l.attempt(client, scopes)?
             l.tell(.Browser(a.url.clone()))
             open_browser(a.url)
-            let s = l.finish(a, l.wait_for_browser(a, 600, no)?, device)?
-            if playback { l.allow(s) } else { l.sign_in(s)? }
+            let s = l.finish(a, l.wait_for_browser(a, 600, no)?)?
+            l.sign_in(s)?
         } catch {
             AuthError.Refused { why } => if !why.is_empty() { l.tell(.Failed(why.clone())) },
             AuthError.Later => l.tell(.Failed("Can’t reach Spotify. Try again.")),

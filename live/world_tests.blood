@@ -1,35 +1,24 @@
-/// A whole world for Strum's threads to live in, held in memory: the simulated Spotify, a sound
-/// card, a browser and a clock that moves only when told. No sockets, no files, no waiting.
+/// A whole world for Strum to live in, held in memory: the simulated Spotify, a Soloist, a browser
+/// and a clock that moves only when told. No sockets, no files, no programs, no waiting.
 namespace strum.live
 
-enum Kind { Bell(i32), Point, Sound, Door, Caller }
+enum Kind { Bell(i32), Door, Caller, Ear(u64) }
 /// The far end of one file descriptor.
 struct Line {
     kind: Kind
     /// Bytes on their way to Strum.
     inbox: Vec<u8> = []
     closed: bool = false
-    ap: strum.sim.Ap = strum.sim.Ap.new()
-}
-/// A PulseAudio server, seen from its insides.
-@derive(std.Default) struct Card {
-    inbox: std.bytes.Bytes = std.bytes.Bytes.new()
-    rate: u64 = 0
-    channels: u64 = 0
-    /// Samples it will hold, those waiting, and those that have been heard.
-    room: u64 = 0
-    queue: Vec<f32> = []
-    heard: Vec<f32> = []
-    corked: bool = false
-    level: u32 = 0u32
-    streams: u64 = 0
-    flushes: u64 = 0
-    gone: bool = false
 }
 struct World {
     sim: strum.sim.Sim
     lines: Vec<Line> = []
-    card: Card = Card {}
+    /// The Soloist that's running, if there is one, where it listens, and the signals sent to it.
+    soloist: Vec<strum.sim.Soloist> = []
+    port: u64 = 40000
+    signals: Vec<i32> = []
+    /// It ignores being asked nicely.
+    stubborn: bool = false
     /// Every web request, as `METHOD host/path?query`.
     asked: Vec<str> = []
     /// Nothing on the internet answers.
@@ -53,108 +42,50 @@ fn World.take(mut w: World, i: u64, sent: [u8]) -> bool {
     if w.lines[i].closed { return false }
     match w.lines[i].kind.clone() {
         .Bell(to) => { let k = (to - FIRST_FD).to_u64(); w.lines[k].inbox.push_bytes(sent) },
-        .Point => {
-            if w.offline { return false }
-            w.lines[i].ap.feed(mut w.sim, sent)
-            let back = std.mem.take(mut w.lines[i].ap.out)
-            w.lines[i].inbox.push_bytes(back.view_of())
-            if w.lines[i].ap.over() { w.lines[i].closed = true }
-            if !w.lines[i].ap.user.is_empty() && w.sim.db.trips("ap-drop") { w.lines[i].closed = true; w.lines[i].inbox.clear() }
-        },
-        .Sound => {
-            if w.card.gone { return false }
-            let back = w.card.hear(sent)
-            w.lines[i].inbox.push_bytes(back)
+        .Ear(n) => {
+            if w.soloist.len() == 0 { return false }
+            w.soloist[0].hear(mut w.sim, n, sent)
+            w.speak()
         },
         .Caller => w.told.push(std.text.from_utf8_lossy(sent)),
         .Door => {},
     }
     true
 }
-
-// --- The sound card ---
-
-priv fn reply(cmd: u32, tag: u32, rest: [u32]) -> Vec<u8> {
-    let b: Vec<u8> = []
-    b.push('L'); b.push_bytes(strum.play.be32(cmd))
-    b.push('L'); b.push_bytes(strum.play.be32(tag))
-    for i in 0..rest.len { b.push('L'); b.push_bytes(strum.play.be32(rest[i])) }
-    let all: Vec<u8> = []
-    all.push_bytes(strum.play.be32(b.len().to_u32()))
-    all.push_bytes(strum.play.be32(strum.play.AUDIO_CHANNEL_NONE))
-    for _ in 0..12 { all.push(0u8) }
-    all.push_bytes(b)
-    all
-}
-/// Takes what Strum sent and gives back the server's answers.
-fn Card.hear(mut c: Card, sent: [u8]) -> Vec<u8> {
-    c.inbox.push_bytes(sent)
-    let out: Vec<u8> = []
-    while c.inbox.len() >= 20 {
-        let size = strum.play.read_be32(c.inbox.view_of(), 0).to_u64()
-        if c.inbox.len() < 20 + size { break }
-        let channel = strum.play.read_be32(c.inbox.view_of(), 4)
-        let b = c.inbox.view_of()[20..20 + size].to_vec()
-        c.inbox.consume(20 + size)
-        if channel == 7u32 {
-            for i in 0..b.len() / 4 {
-                let u = b[i * 4].to_u32() | (b[i * 4 + 1].to_u32() << 8) | (b[i * 4 + 2].to_u32() << 16) | (b[i * 4 + 3].to_u32() << 24)
-                c.queue.push(std.f32.from_bits(u))
-            }
-            continue
-        }
-        let cmd = strum.play.read_be32(b, 1)
-        let tag = strum.play.read_be32(b, 6)
-        match cmd {
-            3u32 => {
-                c.channels = b[12].to_u64()
-                c.rate = strum.play.read_be32(b, 13).to_u64()
-                c.room = c.rate * c.channels / 2
-                c.streams += 1
-                // The channel map, the sink, its name, the most it may hold.
-                c.corked = b[17 + 2 + c.channels + 5 + 1 + 5] == '1'
-                out.push_bytes(reply(2u32, tag, [7u32, 3u32, (c.room * 4).to_u32()]))
-                continue
-            },
-            41u32 => c.corked = b[15] == '1',
-            42u32 => {
-                let n = c.queue.len()
-                c.queue.clear()
-                c.flushes += 1
-                out.push_bytes(reply(2u32, tag, []))
-                out.push_bytes(reply(61u32, 0xffffffffu32, [7u32, (n * 4).to_u32()]))
-                continue
-            },
-            37u32 => c.level = strum.play.read_be32(b, 17),
-            _ => {},
-        }
-        out.push_bytes(reply(2u32, tag, []))
-    }
-    out
-}
-/// Plays up to `ms` of what's waiting, and asks for as much again.
-fn World.sound(mut w: World, ms: u64) {
-    if w.card.corked || w.card.rate == 0 { return }
-    let n = std.num.min(ms * w.card.rate / 1000 * w.card.channels, w.card.queue.len())
-    if n == 0 { return }
-    for i in 0..n { w.card.heard.push(w.card.queue[i]) }
-    let rest: Vec<f32> = []
-    for i in n..w.card.queue.len() { rest.push(w.card.queue[i]) }
-    w.card.queue = rest
+/// Carries what Soloist has said to whoever is listening.
+fn World.speak(mut w: World) {
     for i in 0..w.lines.len() {
-        if w.lines[i].kind is .Sound && !w.lines[i].closed { w.lines[i].inbox.push_bytes(reply(61u32, 0xffffffffu32, [7u32, (n * 4).to_u32()])) }
+        if w.lines[i].kind is .Ear(n) {
+            if w.lines[i].closed || w.soloist.len() == 0 { continue }
+            w.lines[i].inbox.push_bytes(w.soloist[0].ears[n].out.view_of())
+            w.soloist[0].ears[n].out.clear()
+            if w.soloist[0].ears[n].closing { w.lines[i].closed = true }
+        }
     }
 }
 
 // --- The services, over that world ---
 
+/// Only what Strum runs: the key being saved, and signals to Soloist. Starting it is `Rig.turn`'s.
+layer FakeProcess(s: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let a = cmd.args
+        if cmd.program != "/bin/sh" || a.len() < 5 { fail gone() }
+        let (code, words) = strum.sim.setup_api_key(a[3], std.text.from_utf8_lossy(std.sys.Fs.read(a[4])?))
+        std.sys.Output { status: .Code { code }, stdout: words, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail gone() }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { on(s) { mut w => w.signals.push(sig) } }
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
 layer FakeUnix(s: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Unix {
     fn listen(path: str, backlog: i32) -> std.os.Fd fails { std.sys.IoError } { fail gone() }
     fn listen_with_mode(path: str, backlog: i32, mode: u32) -> std.os.Fd fails { std.sys.IoError } { fail gone() }
     fn connect(path: str) -> std.os.Fd fails { std.sys.IoError } {
-        let raw = on(s) { mut w => if w.card.gone { return 0i32 }; w.card = Card {}; w.add(.Sound) }
-        if raw == 0i32 { fail gone() }
-        std.os.from_raw(raw)
+        fail gone()
     }
     fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail gone() }
     fn pair() -> (std.os.Fd, std.os.Fd) fails { std.sys.IoError } { fail gone() }
@@ -188,7 +119,13 @@ layer FakeNet(s: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Net {
     }
     fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail gone() }
     fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
-        let raw = on(s) { mut w => if w.offline { 0i32 } else { w.add(.Point) } }
+        let port = addr.port().to_u64()
+        let raw = on(s) { mut w =>
+            if w.soloist.len() == 0 || port != w.port { return 0i32 }
+            w.soloist[0].ears.push(strum.sim.Ear {})
+            let n = w.soloist[0].ears.len() - 1
+            w.add(.Ear(n))
+        }
         if raw == 0i32 { fail gone() }
         std.os.from_raw(raw)
     }
@@ -211,7 +148,7 @@ layer FakeNet(s: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Net {
             let got = w.lines[i].inbox[0..n].to_vec()
             let k = w.lines[i].inbox.len()
             w.lines[i].inbox = w.lines[i].inbox[n..k].to_vec()
-            (got, w.lines[i].closed || (w.lines[i].kind is .Sound && w.card.gone))
+            (got, w.lines[i].closed)
         }
         if got.len() == 0 && !over { fail std.sys.io(.Other { code: 11i32 }, "nothing yet") }
         into.push_bytes(got)
@@ -242,7 +179,7 @@ layer FakePoll(s: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Poll needs { 
             let all: Vec<i32> = []
             for i in 0..w.lines.len() {
                 let l = w.lines[i]
-                let on = l.inbox.len() > 0 || (l.closed && l.kind is .Point) || (l.kind is .Door && w.visits.len() > 0) || (l.kind is .Sound && w.card.gone)
+                let on = l.inbox.len() > 0 || (l.closed && l.kind is .Ear(_)) || (l.kind is .Door && w.visits.len() > 0)
                 if on { all.push(FIRST_FD + i.to_i32()) }
             }
             all
@@ -299,21 +236,16 @@ fn World.answer(mut w: World, r: http.ClientRequest) -> Option<strum.sim.Res> {
 const MOCK: str = "http://127.0.0.1:1"
 const START: i64 = 1700000000000
 const HOME: str = "/home/me/.config/strum/session.json"
+const DEN: str = "/home/me/.local/share/strum"
 const SCOPES: str = "streaming user-read-private user-library-read user-modify-playback-state user-read-playback-state playlist-read-private"
 
-/// A Spotify with the demo library, every track of which is the same twenty-second rising tone.
-fn new_world() -> std.sync.Shared<std.sync.Mutex<World>> needs { std.sys.Fs } {
-    let tone = std.sys.Fs.read("live/fixtures/sweep.ogg") ?? Vec.new<u8>()
-    assert tone.len() > 0
-    let sim = strum.sim.Sim { db: strum.sim.Db.new(), now: START.to_u64(), seed: [5u8], base: MOCK, ap: "127.0.0.1:2" }
-    provide { std.sys.MemFs } {
-        try {
-            std.sys.Fs.make_dir_all("/m")?
-            for name in strum.sim.recordings() { std.sys.Fs.write("/m/${name}", tone)? }
-            strum.sim.seed(mut sim.db, "/m")?
-            sim.stock()?
-        } catch { std.sys.IoError { .. } => { assert false } }
-    }
+/// A Spotify with the demo library.
+fn new_world() -> std.sync.Shared<std.sync.Mutex<World>> {
+    let elf: Vec<u8> = [0x7fu8, 'E', 'L', 'F']
+    while elf.len() < 5000 { elf.push(0u8) }
+    elf[18] = 62u8
+    let sim = strum.sim.Sim { db: strum.sim.Db.new(), now: START.to_u64(), seed: [5u8], base: MOCK, program: elf }
+    strum.sim.seed(mut sim.db)
     std.sync.Shared.new_mutex<World>(World { sim: move sim })
 }
 fn fault(s: view std.sync.Shared<std.sync.Mutex<World>>, name: str, n: u64 = 1) { on(s) { mut w => w.sim.db.put("fault", name, std.json.encode(strum.sim.Fault { left: n })) } }
@@ -329,62 +261,95 @@ fn session(s: view std.sync.Shared<std.sync.Mutex<World>>, user: str) -> Session
         g.expires = until * 2
         w.sim.db.put("refresh", "refresh-0", std.json.encode(g))
     }
-    Session { client: strum.sim.APP, access: "access-0", refresh: "refresh-0", expires: until, device: "d00d" }
+    Session { client: strum.sim.APP, access: "access-0", refresh: "refresh-0", expires: until }
 }
+
 
 layer Mock = { std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Env.Empty, http.LiteralLookup }
 
-/// Strum's loader and player side by side, taking turns instead of running at once.
-linear struct Rig { l: Live, feeder: Feeder, wires: Vec<Wire>, player: Player, outs: Vec<Out>, events: Vec<Event> }
+/// All of Strum but its window, its threads taking turns instead of running at once.
+linear struct Rig { l: Live, hand: Hand, cords: Vec<Cord>, s: strum.State, due: Dues, later: Vec<Later>, stages: Vec<str>, events: Vec<strum.Heard> }
 fn Rig.new(session: Session) -> Rig needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Clock.TestControl } fails { std.sys.IoError } {
     std.sys.Clock.Test.advance(std.time.millis(START))
-    Rig { l: Live.new(MOCK, HOME, session.clone())?, feeder: Feeder {}, wires: Vec.new_linear<Wire>(), player: Player {}, outs: Vec.new_linear<Out>(), events: [] }
+    let l = Live.new(MOCK, HOME, DEN, session.clone())?
+    l.chip = 62u8
+    Rig { l: move l, hand: Hand {}, cords: Vec.new_linear<Cord>(), s: strum.State {}, due: Dues.new(), later: [], stages: [], events: [] }
 }
 fn Rig.close(move r: Rig) needs { std.sys.Net } {
-    let Rig { l, wires, outs, .. } = move r
-    wires.drain_with { move x => let Wire { fd, .. } = move x; std.sys.Net.close(move fd) ?? () }
-    outs.drain_with { move x => let Out { fd, .. } = move x; std.sys.Net.close(move fd) ?? () }
+    let Rig { l, cords, .. } = move r
+    let_go(move cords)
     l.close()
 }
-/// Lets both do everything they can, then lets `ms` of sound be heard, `times` over.
-fn Rig.run(mut r: Rig, w: view std.sync.Shared<std.sync.Mutex<World>>, ms: u64, times: u64 = 1) needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } {
-    for _ in 0..times {
-        for turn in 0..200u64 {
-            let busy = r.l.load_more(mut r.feeder, mut r.wires)
-            while r.l.sound_more(mut r.player, mut r.outs) { busy = true }
-            // Only look at the server's answers when there are some, or a wait would never end.
-            if (on(w) { mut w => w.pending() }) {
-                try { r.l.listen(mut r.player.m, mut r.outs)? } catch { std.sys.IoError { .. } => r.l.mute(mut r.player.m, mut r.outs) }
-                busy = true
-            }
-            if !busy { break }
-            assert turn < 199
+/// Someone touches something.
+fn Rig.does(mut r: Rig, move m: strum.Msg) needs { std.sys.Clock } { hand(mut r.s, mut r.later, move m) }
+
+/// Everything takes a turn. True if any of it had something to do.
+fn Rig.turn(mut r: Rig, w: view std.sync.Shared<std.sync.Mutex<World>>) -> bool
+    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } {
+    let busy = false
+    r.l.carry_out(mut r.s, mut r.due)
+    while r.l.jobs.try_recv() is .Ok(j) { r.l.serve(j); busy = true }
+    if r.l.mind_more(mut r.hand, mut r.cords) is .Some(0) { busy = true }
+    // The thread that runs Soloist, and Soloist itself.
+    let now = wall_ms()
+    while r.l.starts.try_recv() is .Ok(loud) {
+        busy = true
+        let args = r.l.launch(loud)
+        let sim = on(w) { mut w => w.port += 1; w.sim.now = now; std.mem.replace(mut w.sim, blank()) }
+        let port = on(w) { mut w => w.port }
+        let made = if there(r.l.bin()) { strum.sim.Soloist.start(mut sim, args[1..args.len()].to_vec(), port, 77) } else { Result<strum.sim.Soloist, (u8, str)>.Err((127u8, "")) }
+        on(w) { mut w => w.sim = sim.clone(); w.signals = [] }
+        match made {
+            .Ok { value } => {
+                std.sys.Fs.make_dir_all("/proc/77") ?? ()
+                std.sys.Fs.write("/proc/77/stat", strum.sim.bytes_of("77 (soloist) S 1\n")) ?? ()
+                on(w) { mut w => w.soloist = [value.clone()] }
+            },
+            .Err { error } => { let (code, words) = error; std.sys.Fs.write(r.l.log(), strum.sim.bytes_of(words)) ?? (); r.ended(code) },
         }
-        on(w) { mut w => w.sound(ms) }
-        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
     }
-    let (events, _) = r.l.news()
-    for e in events { r.events.push(e.clone()) }
-}
-fn World.pending(w: World) -> bool {
-    for i in 0..w.lines.len() { if w.lines[i].kind is .Sound { if !w.lines[i].closed && (w.lines[i].inbox.len() > 0 || w.card.gone) { return true } } }
-    false
-}
-/// What happened, in a word each.
-fn Rig.story(r: Rig) -> str {
-    let out = ""
-    for e in r.events {
-        let word = match e { .At { ms, playing, .. } => if playing { "at ${ms}" } else { "paused ${ms}" }, .Turned { .. } => "turned", .Over => "over", .Bad { why, .. } => "bad: ${why}", .Trouble(why) => "trouble: ${why}", .Allow => "allow", .SignedOut(_) => "signed out", _ => "other" }
-        out = if out.is_empty() { word } else { "${out}, ${word}" }
+    let alive = on(w) { mut w => w.soloist.len() }
+    if alive > 0 {
+        let (sim, d, asked) = on(w) { mut w => (std.mem.replace(mut w.sim, blank()), w.soloist[0].clone(), w.signals.clone()) }
+        sim.now = now
+        let code: Option<u8> = .None
+        let deaf = on(w) { mut w => w.stubborn }
+        for x in asked { if x == 9i32 { code = .Some(137u8) } else if !deaf { code = .Some(0u8) } }
+        if code is .Some(0u8) { d.stop(mut sim) }
+        if code is .None { if !d.tick(mut sim) { code = .Some(1u8) } }
+        let all = std.sys.Fs.read(r.l.log()) ?? Vec.new<u8>()
+        for line in std.mem.take(mut d.log) { all.push_bytes("2026-12-24 00:00:00.000: ${line}\n") }
+        std.sys.Fs.write(r.l.log(), all) ?? ()
+        on(w) { mut w =>
+            w.sim = sim.clone()
+            w.signals = []
+            w.soloist = [d.clone()]
+            w.speak()
+            if code is .Some(_) { for i in 0..w.lines.len() { if w.lines[i].kind is .Ear(_) { w.lines[i].closed = true } }; w.soloist = [] }
+        }
+        if code is .Some(n) { std.sys.Fs.remove("/proc/77/stat") ?? (); r.ended(n); busy = true }
     }
-    out
+    r.l.bring_back(mut r.s, mut r.due)
+    for e in r.s.heard {
+        r.events.push(e.clone())
+        if e is .Deck { at, note } { let word = if note.is_empty() { "${at}" } else { "${at} ${note}" }; if !note.contains("%") { r.stages.push(word.replace("Deck.", "")) } }
+    }
+    if r.s.inbox.len() > 0 || r.s.heard.len() > 0 { busy = true; r.does(.Wake) }
+    let now = wall_ms()
+    for x in std.mem.take(mut r.later) { if x.at <= now { busy = true; r.does(x.msg.clone()) } else { r.later.push(x.clone()) } }
+    busy || r.s.orders.len() > 0 || r.s.asks.len() > 0
 }
-/// Where in the tone some sound is from, in milliseconds: it rises from 300 Hz by 100 Hz a second.
-fn place(heard: [f32], from: u64) -> u64 {
-    let ups = 0u64
-    let n = 4410u64
-    for i in from + 1..from + n { if heard[i - 1] < 0.0f32 && heard[i] >= 0.0f32 { ups += 1 } }
-    // Half the stretch looked at lies on either side of the middle.
-    let hz = ups * 22050 / n
-    if hz < 310 { 0 } else { (hz - 310) * 10 }
+fn Rig.ended(mut r: Rig, code: u8) needs { std.sys.Net } { r.l.desk.with { mut d => d.over = .Some(code.to_i32()) }; r.l.air.ring() }
+fn blank() -> strum.sim.Sim { strum.sim.Sim { db: strum.sim.Db.new(), now: 0, seed: [], base: "" } }
+/// Lets `ms` go by, a tenth of a second at a time.
+fn Rig.run(mut r: Rig, w: view std.sync.Shared<std.sync.Mutex<World>>, ms: u64)
+    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } {
+    let until = wall_ms() + ms
+    loop {
+        for n in 0..100u64 { if !r.turn(w) { break }; assert n < 99 }
+        if wall_ms() >= until { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
 }
+/// What Soloist has been through, as the screen was told.
+fn Rig.story(r: Rig) -> str { let out = ""; for x in r.stages { out = if out.is_empty() { x.clone() } else { "${out}, ${x}" } }; out }

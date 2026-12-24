@@ -80,6 +80,7 @@ pub fn Sim.command(mut s: Sim, user: str, q: Req) -> Res {
     }
     let want = q.arg("device_id")
     if !want.is_empty() {
+        if q.path.ends_with("/play") && s.db.trips("unlisted") { return player_error(404, "Device not found", "NO_ACTIVE_DEVICE") }
         if !s.owns(user, want) { return player_error(404, "Device not found", "NO_ACTIVE_DEVICE") }
         p.device = want
     }

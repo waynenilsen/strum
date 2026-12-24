@@ -38,7 +38,7 @@ priv fn browse(url: str, user: str, password: str, choice: str) -> str needs { s
     let page = fetch("GET", url, "")?
     if page.status != 200 { return "stopped at the consent page: ${page.body}" }
     let q = between(page.body, "name=q value=\"", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&quot;", "\"")
-    let form = "q=${strum.play.enc(q)}&user=${strum.play.enc(user)}&password=${strum.play.enc(password)}&do=${choice}"
+    let form = "q=${enc(q)}&user=${enc(user)}&password=${enc(password)}&do=${choice}"
     let next = fetch("POST", between(page.body, "action=\"", "\""), form)?
     if next.status != 302 { return "stopped at the form: ${between(next.body, "id=note>", "<")}" }
     let back = fetch("GET", next.to, "")?

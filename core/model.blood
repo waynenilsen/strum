@@ -22,29 +22,29 @@ pub struct Card {
 
 pub struct Speaker { pub id: str, pub name: str, pub active: bool }
 
-/// Orders for the part of Strum that signs in and makes the sound here.
+/// Orders for the part of Strum that signs in and looks after Soloist, the player here.
 pub enum Order {
-    /// Play `uri` from `ms`, and `next` after it without a gap.
-    Play { uri: str, ms: u64, next: str, paused: bool }
-    Pause(bool)
-    Follow(str)
-    Loud(f32)
-    Stop
-    /// Sign in through the Spotify app `client`, or for playback alone when it's empty.
+    /// Pass this on to Soloist.
+    Say(str)
+    /// The key it plays by.
+    Key(str)
+    /// Try again to get it going.
+    Again
+    /// Sign in through the Spotify app `client`.
     SignIn(str)
     Cancel
+    /// A page for the browser.
+    Page(str)
     SignOut
 }
 
 /// What that part has to say.
 pub enum Heard {
-    At { uri: str, ms: u64 }
-    Turned(str)
-    Over
-    Bad { uri: str, why: str }
-    Trouble(str)
-    /// Spotify wants a separate sign-in before it plays here.
-    Allow
+    /// Soloist said this, at this time of day in milliseconds.
+    Frame { body: str, wall: u64 }
+    Deck { at: Deck, note: str }
+    /// What Spotify calls this computer.
+    Me(str)
     /// The browser is open at this address.
     Browser(str)
     SignedIn
@@ -53,8 +53,11 @@ pub enum Heard {
     Failed(str)
 }
 
-/// Where signing in has got to.
-@derive(Copy, Eq) pub enum Gate { Open, Start, Waiting, Playback }
+/// How far Soloist has got: it needs a key, then to be fetched, then to be picked once in a Spotify app.
+@derive(Copy, Eq, Show) pub enum Deck { Off, Key, Fetching, Starting, Pairing, Ready, Broken }
+
+/// Where signing in has got to, or setting up to play here.
+@derive(Copy, Eq) pub enum Gate { Open, Start, Waiting, Setup }
 
 /// An uploaded cover and the color the player takes from it.
 @derive(Copy)
@@ -98,11 +101,21 @@ pub enum Msg {
     Retry
     Client(str)
     SignIn
+    Key(str)
+    UseKey
+    /// Show how to set up playing here.
+    Setup
     Cancel
+    /// The page Soloist keys come from.
+    KeyPage
     Second
     Poll
     Wake
     Settle(u64)
+    /// A song asked for a while ago should be playing by now.
+    Late(u64)
+    /// Ask again for what this computer wasn't ready to play.
+    Again(u64)
     ToastDone(u64)
     SignOut
     Quit
@@ -154,12 +167,24 @@ pub struct State {
     pub orders: Vec<Order> = []
     /// Sound comes out here, not from another speaker on the account.
     pub here: bool = true
-    /// The player here holds the song, so pausing and going on is enough.
+    pub deck: Deck = .Off
+    /// What went wrong there, or how much has been fetched.
+    pub deck_note: str = ""
+    /// This computer, as Spotify's speakers go.
+    pub me: str = ""
+    /// The key being typed.
+    pub key: str = ""
+    /// Soloist is the speaker in use, so it takes orders and its news is ours.
     pub loaded: bool = false
     /// Asked for but not heard yet: the position waits.
     pub waiting: bool = false
-    /// Songs in a row that wouldn't play.
-    pub bads: u64 = 0
+    /// A song was asked for and Soloist hasn't begun it, on try number `tries`.
+    pub starting: bool = false
+    pub start_no: u64 = 0
+    pub tries: u64 = 0
+    /// The song that was on before: late news of it is no news.
+    pub leaving: str = ""
+    pub queue_asked: bool = false
     pub tab: Tab = .Home
     pub page: Option<Page> = .None
     pub player_open: bool = false

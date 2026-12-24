@@ -1,6 +1,0 @@
-/// Plays music: Spotify's access point protocol, track keys, audio fetching, Vorbis and sound output.
-/// Ported to Blood from librespot (MIT, see LICENSE-librespot); Vorbis and sound output are new.
-Package {
-    name: "strum.play"
-    deps: []
-}

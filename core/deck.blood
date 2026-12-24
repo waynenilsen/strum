@@ -1,0 +1,169 @@
+/// What passes between Strum and Soloist, Spotify's own player, which makes the sound on this
+/// computer. It speaks JSON over a local socket: one event or command to a message.
+namespace strum
+
+@derive(std.Json) priv struct Name { name: Option<str> }
+@derive(std.Json) priv struct Shot { url: Option<str>, size: Option<str> }
+@derive(std.Json) priv struct Look { cover: Option<Vec<Shot>> }
+@derive(std.Json) priv struct Length { duration_ms: Option<u64> }
+@derive(std.Json) priv struct Kin { identity: Option<Name> }
+@derive(std.Json) priv struct Relative { uri: Option<str>, decorations: Option<Kin> }
+@derive(std.Json) priv struct Link { entity: Option<Relative> }
+@derive(std.Json) priv struct Trim { identity: Option<Name>, visual_identity: Option<Look>, parent: Option<Link>, creators: Option<Vec<Link>>, playback: Option<Length> }
+@derive(std.Json) priv struct Thing { uri: Option<str>, decorations: Option<Trim> }
+@derive(std.Json) priv struct Place { position_ms: Option<f64>, timestamp_ms: Option<f64>, speed: Option<f64> }
+@derive(std.Json) priv struct Modes { shuffle: Option<bool>, repeat: Option<str> }
+@derive(std.Json) priv struct Waiting { source: Option<str>, item: Option<Thing> }
+/// Every event's fields in one: each event has some of them.
+@derive(std.Json) priv struct Frame {
+    @std.Json(rename: "type") kind: Option<str>
+    logged_in: Option<bool>
+    is_active: Option<bool>
+    status: Option<str>
+    item: Option<Thing>
+    position: Option<Place>
+    volume: Option<f64>
+    options: Option<Modes>
+    previous: Option<Vec<Waiting>>
+    upcoming: Option<Vec<Waiting>>
+    message: Option<str>
+}
+
+@derive(std.Json) priv struct Plain { @std.Json(rename: "type") kind: str, command: str }
+@derive(std.Json) priv struct Switch { @std.Json(rename: "type") kind: str, command: str, enabled: bool }
+@derive(std.Json) priv struct Move { @std.Json(rename: "type") kind: str, command: str, position_ms: u64 }
+@derive(std.Json) priv struct Level { @std.Json(rename: "type") kind: str, command: str, volume: u64 }
+@derive(std.Json) priv struct Add { @std.Json(rename: "type") kind: str, command: str, uri: str }
+
+/// A command with nothing more to say: play, pause, skip_next, skip_prev, activate, get_state, get_queue.
+pub fn deck_do(command: str) -> str { std.json.encode(Plain { kind: "command", command: command.clone() }) }
+pub fn deck_seek(ms: u64) -> str { std.json.encode(Move { kind: "command", command: "seek", position_ms: ms }) }
+pub fn deck_loud(pct: u64) -> str { std.json.encode(Level { kind: "command", command: "set_volume", volume: pct }) }
+pub fn deck_add(uri: str) -> str { std.json.encode(Add { kind: "command", command: "add_to_queue", uri: uri.clone() }) }
+pub fn deck_switch(command: str, on: bool) -> str { std.json.encode(Switch { kind: "command", command: command.clone(), enabled: on }) }
+/// Repeating a song and repeating a list are two switches; the one not wanted goes off first.
+pub fn deck_repeat(r: Repeat) -> Vec<str> {
+    match r {
+        .Off => [deck_switch("set_repeat_track", false), deck_switch("set_repeat_context", false)]
+        .Context => [deck_switch("set_repeat_track", false), deck_switch("set_repeat_context", true)]
+        .Track => [deck_switch("set_repeat_context", false), deck_switch("set_repeat_track", true)]
+    }
+}
+
+priv fn text(o: Option<str>) -> str { if o is .Some(x) { x.clone() } else { "" } }
+priv fn named(o: Option<Name>) -> str { if o is .Some(n) { text(n.name) } else { "" } }
+priv fn kin(l: Link) -> str {
+    let .Some(e) = l.entity else { return "" }
+    let .Some(d) = e.decorations else { return "" }
+    named(d.identity)
+}
+priv fn song_from(t: Thing) -> Option<Song> {
+    let uri = text(t.uri)
+    if uri.is_empty() { return .None }
+    let s = Song { uri }
+    if t.decorations is .Some(d) {
+        s.title = named(d.identity)
+        if d.playback is .Some(p) { s.ms = p.duration_ms ?? 0 }
+        if d.parent is .Some(p) { s.album = kin(p) }
+        if d.creators is .Some(all) { for c in all { let n = kin(c); if !n.is_empty() { s.artist = if s.artist.is_empty() { n } else { "${s.artist}, ${n}" } } } }
+        if d.visual_identity is .Some(l) { if l.cover is .Some(all) { for c in all { if s.art.is_empty() || text(c.size) == "default" { s.art = text(c.url) } } } }
+    }
+    .Some(s)
+}
+priv fn songs_from(l: Vec<Waiting>) -> Vec<Song> {
+    let out: Vec<Song> = []
+    for w in l { if w.item is .Some(t) { if move song_from(t) is .Some(x) { out.push(move x) } } }
+    out
+}
+
+/// Takes in one event. `wall` is the time of day in milliseconds, the clock its positions go by.
+pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg>) {
+    let f = try { std.json.decode<Frame>(body)? } catch { std.json.Bad { .. } => return }
+    let kind = text(f.kind)
+    // Whether it's still signing in or waiting to be picked is for its log to say.
+    let out = kind == "error" && text(f.message).contains("requires authentication")
+    if f.logged_in is .Some(on) { if on { s.deck_at(.Ready, "", mut cmds) } else { out = true } }
+    if out && s.deck is .Ready { s.deck_at(.Starting, "", mut cmds) }
+    if kind == "error" { return }
+    // Just after a change of speaker, news of who's playing is from before it.
+    if f.is_active is .Some(on) {
+        if on && (s.here || !s.settling) {
+            if !s.loaded { s.loaded = true; s.here = true; s.speaker = HERE; for m in ["get_state", "get_queue"] { s.orders.push(.Say(deck_do(m))) } }
+        } else if !on && s.loaded && !s.starting {
+            // Another speaker took over.
+            s.loaded = false
+            s.waiting = false
+            s.here = false
+            s.playing = false
+            s.refresh()
+        }
+    }
+    // While it isn't the one playing, Soloist tells what others play. The account's player covers that.
+    if !s.loaded { return }
+    if f.item is .Some(t) {
+        if move song_from(t) is .Some(x) {
+            let now = if s.song is .Some(old) { old.uri.clone() } else { "" }
+            if x.uri != now {
+                // The song before, still on its way out.
+                if (s.settling || s.starting) && x.uri == s.leaving { return }
+                show(mut s, x)
+            }
+        }
+    }
+    if f.status is .Some(how) {
+        let on = how == "playing" || how == "buffering"
+        // It's idle for a moment between being asked and starting.
+        if on || !s.starting { s.playing = on; s.waiting = how == "buffering" }
+        if how == "playing" { s.starting = false; s.tries = 0 }
+    }
+    if f.position is .Some(p) {
+        let speed = p.speed ?? 0.0
+        let ms = p.position_ms ?? 0.0
+        let then = p.timestamp_ms ?? 0.0
+        if speed > 0.0 && then > 0.0 && wall.to_f64() > then { ms += (wall.to_f64() - then) * speed }
+        if !s.starting { s.base_ms = ms.to_u64(); s.at_ns = s.now_ns }
+    }
+    if f.volume is .Some(pct) { if !s.settling { s.volume = pct.to_f32() / 100.0 } }
+    if f.options is .Some(o) {
+        if !s.settling {
+            if o.shuffle is .Some(on) { s.shuffle = on }
+            if o.repeat is .Some(r) { s.repeat = if r == "track" { .Track } else if r == "context" { .Context } else { .Off } }
+        }
+    }
+    if f.previous is .Some(all) {
+        let back = songs_from(all)
+        s.past = []
+        for i in 0..back.len() { s.past.push(back[back.len() - 1 - i].clone()) }
+    }
+    if f.upcoming is .Some(all) {
+        let next = songs_from(all)
+        // It tells the first ten by itself, and everything when asked.
+        let same = next.len() == 10 && s.queue.len() > 10
+        if same { for i in 0..10 { if s.queue[i].uri != next[i].uri { same = false } } }
+        if !same {
+            let more = next.len() == 10 && !s.queue_asked
+            s.queue_asked = more
+            if more { s.orders.push(.Say(deck_do("get_queue"))) }
+            s.queue = next
+        } else { s.queue_asked = false }
+        s.picked = 0
+        for w in all { if text(w.source) == "queue" { s.picked += 1 } else { break } }
+        if s.sheet is .Queue { let near: Vec<Song> = []; for i in 0..std.num.min(s.queue.len(), ROWS) { near.push(s.queue[i].clone()) }; seek_art(mut s, near, []) }
+    }
+}
+
+/// Where Soloist has got to. What was tapped waits until it's ready, and the way there is shown.
+pub fn State.deck_at(mut s: State, at: Deck, note: str, mut cmds: ui.Cmds<Msg>) {
+    s.deck = at
+    s.deck_note = note.clone()
+    // Until Soloist has it, it may be needed for another try.
+    if at is .Starting || at is .Pairing || at is .Ready { s.key = "" }
+    if at is .Ready {
+        if s.gate is .Setup { s.gate = .Open; s.gate_note = "" }
+        let waiting = std.mem.take(mut s.pending)
+        if move waiting is .Some(call) { if s.here { start(mut s, call, mut cmds) } else { s.pending = .Some(call) } }
+        return
+    }
+    if s.loaded { hold(mut s); s.loaded = false; s.starting = false; s.waiting = false; s.playing = false }
+    if s.here && s.pending is .Some(_) && !(at is .Starting) && s.gate is .Open { s.gate = .Setup }
+}

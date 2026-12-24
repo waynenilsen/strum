@@ -41,6 +41,16 @@ pub fn lower(s: str) -> str {
     for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }) }
     out.to_str() ?? ""
 }
+/// `s` percent-encoded for a query or a form.
+pub fn enc(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' { out.push_byte(b) }
+        else { out.push_byte('%'); out.push_str(std.text.upper(hex([b]))) }
+    }
+    out.to_str() ?? ""
+}
 pub fn Req.arg(q: Req, name: str) -> str { form(q.query, name) }
 pub fn Req.text(q: Req) -> str { std.text.from_utf8_lossy(q.body) }
 
@@ -48,7 +58,6 @@ pub fn bytes_of(s: str) -> Vec<u8> { let v: Vec<u8> = []; v.push_bytes(s); v }
 pub fn json(status: u64, body: str) -> Res { Res { status, body: bytes_of(body) } }
 pub fn nothing(status: u64) -> Res { Res { status, kind: "" } }
 pub fn html(status: u64, body: str) -> Res { Res { status, kind: "text/html; charset=utf-8", body: bytes_of(body) } }
-pub fn proto(body: Vec<u8>) -> Res { Res { kind: "application/x-protobuf", body: body.clone() } }
 pub fn go(url: str) -> Res { Res { status: 302, kind: "", headers: [("Location", url.clone())] } }
 
 /// Reads one request off the front of `inbox`. None until it is all there; Err when it isn't HTTP.

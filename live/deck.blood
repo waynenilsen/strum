@@ -1,0 +1,376 @@
+/// Looking after Soloist, Spotify's own player: fetching it from Spotify, giving it its key, keeping
+/// it running, and passing words between it and the screen. Strum never carries a copy of its own;
+/// it isn't Strum's to give away.
+namespace strum.live
+
+const BUILDS: str = "https://soloist-builds.spotifycdn.com/soloist_release_"
+/// Soloist's exit code once its build is too old to use: they last 90 days.
+const EXPIRED: i32 = 10i32
+
+@derive(Copy, Eq, Show) enum Leg {
+    /// There's no key, or nobody signed in: wait to be told.
+    Rest
+    /// See what's missing, then start it.
+    Look
+    /// It's starting; its port isn't known yet.
+    Up
+    Open
+    /// It has to stop first.
+    Down
+}
+struct Hand {
+    leg: Leg = .Look
+    key: str = ""
+    /// When this leg began, and what not to do before.
+    begun: u64 = 0
+    until: u64 = 0
+    running: bool = false
+    fails: u64 = 0
+    talk: Talk = Talk {}
+    logged_in: bool = false
+    /// When its log was last looked at, and what it said.
+    looked: u64 = 0
+    said: strum.Deck = .Off
+    /// Everything it knows of the account is to go, once it has stopped.
+    wipe: bool = false
+    /// The build it has is as new as they come.
+    renewed: bool = false
+}
+linear struct Cord { fd: std.os.Fd }
+
+priv struct Snag { why: str }
+
+fn Live.bin(l: Live) -> str { "${l.den}/soloist" }
+fn Live.keep_at(l: Live, name: str) -> str { "${l.den}/data/${name}" }
+fn Live.log(l: Live) -> str { "${l.den}/soloist.log" }
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+priv fn words_in(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? Vec.new<u8>()) }
+
+/// Which processor this is, by the number programs for it carry; 0 for one Soloist doesn’t come for.
+fn chip() -> u8 needs { std.sys.Env } { match std.os.host_arch() { .Some(.X86_64) => 62u8, .Some(.Aarch64) => 183u8, .None => 0u8 } }
+
+/// Where Soloist lives on this computer. The simulator's stand-in is kept apart from the real one.
+pub fn den_path(sim: str) -> str needs { std.sys.Env } {
+    let name = if sim.is_empty() { "strum" } else { "strum-sim" }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) { if !d.is_empty() { return "${d}/${name}" } }
+    "${std.sys.Env.var("HOME") ?? "."}/.local/share/${name}"
+}
+
+priv fn Live.stage(l: Live, mut h: Hand, at: strum.Deck, note: str) needs { std.sys.Net } {
+    h.said = at
+    l.tell(.Deck { at, note: note.clone() })
+}
+
+/// The thread that looks after it.
+pub fn Live.mind(l: Live) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } {
+    let h = Hand {}
+    let cords = Vec.new_linear<Cord>()
+    defer let_go(move cords)
+    while !(l.desk.with { mut d => d.quit }) {
+        let wait = l.mind_more(mut h, mut cords)
+        if wait is .Some(0) { continue }
+        try {
+            let p = std.sys.Poll.open()?
+            defer std.sys.Poll.close(mut p) ?? ()
+            std.sys.Poll.register(mut p, l.air.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+            if cords.len() > 0 { std.sys.Poll.register(mut p, cords[0].fd.borrow().raw_fd(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))? }
+            let events: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut p, mut events, if wait is .Some(ms) { .Some(ms * 1000000) } else { .None })?
+        } catch { std.sys.IoError { .. } => nap(std.time.millis(1000)) }
+    }
+}
+fn cut(mut cords: Vec<Cord>) needs { std.sys.Net } { let_go(std.mem.replace<Vec<Cord>>(mut cords, Vec.new_linear<Cord>())) }
+fn let_go(move cords: Vec<Cord>) needs { std.sys.Net } {
+    cords.drain_with { move c => let Cord { fd } = move c; std.sys.Net.close(move fd) ?? () }
+}
+
+/// Does what can be done now. Gives back how many milliseconds until there may be more: 0 for at
+/// once, or none for when the bell rings or Soloist speaks.
+fn Live.mind_more(l: Live, mut h: Hand, mut cords: Vec<Cord>) -> Option<u64>
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
+    l.air.hush()
+    let now = wall_ms()
+    let (words, key, again, forget, over) = l.desk.with { mut d =>
+        let got = (std.mem.take(mut d.words), std.mem.take(mut d.key), d.again, d.forget, d.over)
+        d.again = false
+        d.forget = false
+        d.over = .None
+        got
+    }
+    if over is .Some(code) { l.stopped(mut h, mut cords, code, now) }
+    if forget || !key.is_empty() {
+        h.key = key.clone()
+        h.fails = 0
+        h.until = 0
+        if forget { h.wipe = true }
+        l.bring_down(mut h, mut cords, now)
+    }
+    if again { h.fails = 0; h.until = 0; if h.leg is .Rest { h.leg = .Look } }
+    if now < h.until { return .Some(h.until - now) }
+    match h.leg {
+        .Rest => .None,
+        .Look => {
+            if h.key.is_empty() && !there(l.keep_at("credentials/api_key")) { l.stage(mut h, .Key, ""); h.leg = .Rest; return .None }
+            let wrong = try { l.ready(mut h)?; "" } catch { Snag { why } => why.clone() }
+            if !wrong.is_empty() {
+                if h.key.is_empty() { l.stage(mut h, .Broken, wrong); h.until = now + 60000; return .Some(60000) }
+                // Whoever typed it is there to try again.
+                h.leg = .Rest
+                l.stage(mut h, .Key, wrong)
+                h.key = ""
+                return .None
+            }
+            h.key = ""
+            l.stage(mut h, .Starting, "")
+            h.leg = .Up
+            h.begun = wall_ms()
+            h.logged_in = false
+            h.running = true
+            let _ = l.starts.send(l.desk.with { mut d => d.session.loud ?? 80 })
+            .Some(100)
+        },
+        .Up => {
+            let port = std.num.parse_u64(words_in(l.keep_at("ws.port")).trim()) ?? 0
+            let hung = now > h.begun + 20000
+            if port == 0 || port > 65535 { if hung { l.bring_down(mut h, mut cords, now) }; return .Some(100) }
+            let up = try {
+                let (talk, hello) = Talk.begin(std.sys.Random.bytes(16)?, port)
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)?
+                cords.push_linear(Cord { fd: move fd })
+                std.sys.Net.set_nonblocking(cords[0].fd, true)?
+                std.sys.Net.send(cords[0].fd, hello)?
+                h.talk = talk
+                true
+            } catch { _ => false }
+            if !up { cut(mut cords); if hung { l.bring_down(mut h, mut cords, now) }; return .Some(200) }
+            l.tell(.Me(words_in(l.keep_at(".device_id")).trim().clone()))
+            h.leg = .Open
+            h.looked = now
+            .Some(300)
+        },
+        .Open => {
+            let on = try {
+                for w in words { std.sys.Net.send(cords[0].fd, frame(TEXT, w, std.sys.Random.bytes(4)?))? }
+                l.listen(mut h, cords[0].fd, now)?
+            } catch { _ => false }
+            if !on { l.bring_down(mut h, mut cords, now); return .Some(100) }
+            if h.logged_in { return .None }
+            // Only its log says what it's waiting for.
+            if now >= h.looked + 300 { h.looked = now; l.read_log(mut h, mut cords, now) }
+            .Some(if h.said is .Starting { 300 } else { 2000 })
+        },
+        .Down => {
+            if !h.running {
+                if h.wipe { h.wipe = false; std.sys.Fs.remove_tree("${l.den}/data") ?? () }
+                h.leg = .Look
+                h.until = 0
+                return .Some(0)
+            }
+            // It was asked nicely.
+            if now > h.begun + 5000 { let _ = l.signal(9i32); h.begun = now }
+            .Some(500)
+        },
+    }
+}
+
+/// Everything Soloist has said so far. False once it has hung up.
+priv fn Live.listen(l: Live, mut h: Hand, fd: std.os.Fd, now: u64) -> bool needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    loop {
+        // An error here is mostly "nothing yet".
+        let n = try { std.sys.Net.recv_upto(fd, mut h.talk.got, 65536)? } catch { std.sys.IoError { kind, .. } => { if would_wait(kind) { break }; return false } }
+        if n == 0 { return false }
+    }
+    loop {
+        match h.talk.next() {
+            .Nothing => return true,
+            .Over => return false,
+            .Ping(data) => std.sys.Net.send(fd, frame(PONG, data, std.sys.Random.bytes(4)?))?,
+            .Text(body) => {
+                if body.contains("\"auth_state\"") {
+                    h.logged_in = !body.replace(" ", "").contains("\"logged_in\":false")
+                    if h.logged_in { h.fails = 0; h.said = .Ready; h.renewed = false } else { h.said = .Starting; h.looked = 0 }
+                }
+                l.tell(.Frame { body, wall: now })
+            },
+        }
+    }
+}
+priv fn would_wait(k: std.sys.IoKind) -> bool { match k { .WouldBlock => true, .Other { code } => code == std.os.EAGAIN, _ => false } }
+
+/// Whether it's waiting to be picked, or couldn't sign in.
+priv fn Live.read_log(l: Live, mut h: Hand, mut cords: Vec<Cord>, now: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } {
+    let last = strum.Deck.Starting
+    for line in words_in(l.log()).split("\n") {
+        if line.contains("waiting for login") || line.contains("pairing mode") { last = .Pairing }
+        if line.contains("login failed") { last = .Key }
+        if line.contains("restoring session") || line.contains("logged in as") { last = .Starting }
+    }
+    // With an account it has played for before, the network is the likelier reason.
+    if last is .Key && there(l.keep_at("settings/Users")) { last = .Broken }
+    if last is .Broken && h.said is .Broken && now > h.begun + 60000 { l.bring_down(mut h, mut cords, now); return }
+    if last == h.said { return }
+    if last is .Starting && !(h.said is .Pairing) { return }
+    l.stage(mut h, last, match last {
+        .Key => "Soloist couldn’t sign in with that key. Check the key, and that this computer is online.",
+        .Broken => "Soloist couldn’t sign in. Strum keeps trying; check that this computer is online.",
+        _ => "",
+    })
+}
+
+/// Its process has ended.
+priv fn Live.stopped(l: Live, mut h: Hand, mut cords: Vec<Cord>, code: i32, now: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    cut(mut cords)
+    h.running = false
+    if h.leg is .Down { return }
+    h.leg = .Look
+    if code == EXPIRED {
+        if h.renewed { l.stage(mut h, .Broken, "Spotify has retired this version of Soloist, and hasn’t put out the next one yet."); h.until = now + 3600000; return }
+        std.sys.Fs.remove(l.bin()) ?? ()
+        h.renewed = true
+        return
+    }
+    h.fails += 1
+    h.until = now + if h.fails == 1 { 1000 } else if h.fails == 2 { 5000 } else { 30000 }
+    if h.fails < 3 { l.stage(mut h, .Starting, ""); return }
+    let why = ""
+    for line in words_in(l.log()).split("\n") { if !line.trim().is_empty() { why = line.trim().clone() } }
+    l.stage(mut h, .Broken, if why.is_empty() { "Soloist stops as soon as it starts (${code})." } else { "Soloist stopped: ${why}" })
+}
+priv fn Live.bring_down(l: Live, mut h: Hand, mut cords: Vec<Cord>, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
+    cut(mut cords)
+    h.leg = .Down
+    h.begun = now
+    h.logged_in = false
+    if h.running { let _ = l.signal(15i32) }
+}
+/// Signals the Soloist kept here, whoever started it. The number it left may be another program's by now.
+priv fn Live.signal(l: Live, sig: i32) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.num.parse_u64(words_in(l.keep_at("soloist.pid")).trim()) ?? 0
+    let about = if pid < 2 { "" } else { words_in("/proc/${pid}/stat") }
+    // "Z" is one that has ended and only hasn't been cleared away.
+    if !about.contains("(soloist) ") || about.contains("(soloist) Z") { return false }
+    std.sys.Process.kill(pid, sig) ?? ()
+    true
+}
+/// Stops the music on the way out.
+pub fn Live.silence(l: Live) needs { std.sys.Fs, std.sys.Process } { let _ = l.signal(15i32) }
+
+/// Gets everything in place for a start.
+priv fn Live.ready(l: Live, mut h: Hand) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } fails { Snag } {
+    try {
+        std.sys.Fs.make_dir_all(l.den)?
+        if !there(l.keep_at("")) { std.sys.Fs.create_dir_mode("${l.den}/data", 0o700u32)? }
+        if !there(l.bin()) { l.stage(mut h, .Fetching, ""); l.fetch()? }
+        // One left over from a Strum that was cut off would keep the new one from starting.
+        for go in 0..60u64 { if !l.signal(if go < 30 { 15i32 } else { 9i32 }) { break }; nap(std.time.millis(100)) }
+        for name in ["ws.port", "ws.addr"] { if there(l.keep_at(name)) { std.sys.Fs.remove(l.keep_at(name))? } }
+        if !h.key.is_empty() { l.save_key(h.key)? }
+        l.settle_quality()
+    } catch { Snag { why } => fail Snag { why }, std.sys.IoError { path, .. } => fail Snag { why: "Strum couldn’t use ${path}. Is the disk full?" } }
+}
+/// Soloist keeps the key itself. It goes in by way of a file, since any program can read another's arguments.
+priv fn Live.save_key(l: Live, key: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Snag } {
+    let note = "${l.den}/key"
+    let f = std.sys.AtomicFile.create(note, 0o600u32)?
+    let wrote = try { f.write_all("${key}\n")?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote { f.abort(); fail Snag { why: "Strum couldn’t save the key. Is the disk full?" } }
+    f.commit()?
+    let cmd = std.sys.argv_command(["/bin/sh", "-c", "exec \"$0\" setup-api-key -D \"$1\" < \"$2\"", l.bin(), "${l.den}/data", note.clone()])
+    cmd.timeout_ns = 20000000000
+    let r = try { Option<std.sys.Output>.Some(std.sys.Process.run_status(cmd)?) } catch { std.sys.IoError { .. } => .None }
+    std.sys.Fs.remove(note) ?? ()
+    if r is .Some(out) {
+        if out.status is .Code { code } { if code == 0u8 { return }; let said = "${out.stdout}${out.stderr}".trim().clone(); fail Snag { why: if said.is_empty() { "Soloist won’t run on this computer (${code})." } else { "Soloist said: ${said}" } } }
+    }
+    fail Snag { why: "Soloist wouldn’t start on this computer." }
+}
+
+/// Asks for 320 kbps, the best that isn't lossless, and leaves every other setting as it is.
+priv fn Live.settle_quality(l: Live) needs { std.sys.Fs } {
+    let files: Vec<str> = [l.keep_at("settings/prefs")]
+    for e in std.sys.Fs.list(l.keep_at("settings/Users")) ?? Vec.new<std.sys.DirEntry>() { files.push(l.keep_at("settings/Users/${e.name}/prefs")) }
+    std.sys.Fs.make_dir_all(l.keep_at("settings")) ?? ()
+    for f in files { let all: Vec<u8> = []; all.push_bytes(prefer(words_in(f))); std.sys.Fs.write(f, all) ?? () }
+}
+fn prefer(old: str) -> str {
+    let ours = ["audio.play_bitrate_enumeration=4", "audio.play_bitrate_non_metered_enumeration=4", "audio.play_bitrate_non_metered_migrated=true"]
+    let out = ""
+    for line in old.split("\n") {
+        let mine = line.is_empty()
+        for o in ours { if line.split("=")[0] == o.split("=")[0] { mine = true } }
+        if !mine { out = "${out}${line}\n" }
+    }
+    for o in ours { out = "${out}${o}\n" }
+    out
+}
+
+/// Fetches Soloist from Spotify, unpacking it on the way.
+fn Live.fetch(l: Live) needs { http.Client, std.sys.Fs, std.sys.Net } fails { std.sys.IoError, Snag } {
+    let (kind, machine) = match l.chip { 62u8 => ("x86_64", 62u8), 183u8 => ("arm64", 183u8), _ => fail Snag { why: "Spotify makes no Soloist for this kind of computer." } }
+    let f = std.sys.AtomicFile.create(l.bin(), 0o700u32)?
+    let wrong = try { l.pour(f, "${BUILDS}${kind}.tar.gz", machine)?; "" } catch {
+        Snag { why } => why.clone(),
+        std.sys.IoError { path, .. } => "Strum couldn’t write ${path}. Is the disk full?",
+        _ => "Strum couldn’t fetch Soloist from Spotify. Check that this computer is online, and try again.",
+    }
+    if !wrong.is_empty() { f.abort(); fail Snag { why: wrong } }
+    f.commit()?
+}
+priv fn Live.pour(l: Live, f: std.sys.AtomicFile, url: str, machine: u8) needs { http.Client, std.sys.Fs, std.sys.Net } fails { std.sys.IoError, http.ClientError, Snag } {
+    let r = http.Client.open(http.ClientRequest.get(l.through(url)).with_max_response_bytes(200000000).with_timeout(http.ClientTimeout { total_ms: 1800000 }))?
+    let (status, headers, body) = http.OpenedResponse.into_parts(move r)
+    defer http.Client.close_body(move body) ?? ()
+    if status != 200u16 { fail Snag { why: "Spotify wouldn’t hand out Soloist (${status})." } }
+    let size = std.num.parse_u64(headers.get("content-length") ?? "0") ?? 0
+    let zip = std.compress.gzip.Decoder.new()
+    let tar = Unpack { name: "soloist" }
+    let (got, shown, first) = (0u64, 0u64, true)
+    let plain: Vec<u8> = []
+    let file: Vec<u8> = []
+    // To the very end, where the checksum is.
+    while !tar.broken {
+        if (l.desk.with { mut d => d.quit }) { fail Snag { why: "Stopped." } }
+        let c = http.Client.read_body(mut body, 65536)?
+        got += c.data.len()
+        let from = 0u64
+        loop {
+            let made = try {
+                let (used, made) = zip.push_bounded(c.data[from..c.data.len()], 262144, mut plain)?
+                from += used
+                if made == 0 && c.done && from >= c.data.len() { zip.finish_bounded(262144, mut plain)? } else { made }
+            } catch { _ => fail Snag { why: "Soloist arrived damaged. Try again." } }
+            tar.feed(plain, mut file)
+            plain.clear()
+            if file.len() > 0 {
+                // The right kind of program, or nothing gets kept.
+                if first { if file.len() < 20 || file[0] != 0x7fu8 || file[1] != 'E' || file[18] != machine { fail Snag { why: "What Spotify sent isn’t Soloist for this computer." } }; first = false }
+                f.write_all(file)?
+                file.clear()
+            }
+            if made == 0 && from >= c.data.len() { break }
+        }
+        if size > 0 && got * 20 / size > shown { shown = got * 20 / size; l.tell(.Deck { at: .Fetching, note: "${shown * 5}%" }) }
+        if c.done { break }
+    }
+    if !tar.whole() { fail Snag { why: "Soloist didn’t arrive whole. Try again." } }
+}
+
+/// The thread that runs it, and waits for it to end.
+pub fn Live.keep(l: Live) needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
+    loop {
+        let loud = try { l.starts.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        l.run_once(loud)
+    }
+}
+/// How it's started.
+fn Live.launch(l: Live, loud: u64) -> Vec<str> {
+    [l.bin(), "-n", "Strum", "-D", "${l.den}/data", "-C", "${l.den}/cache", "-z", "500", "-w", "127.0.0.1:0", "--integrator-name", "strum", "-i", "${loud}"]
+}
+fn Live.run_once(l: Live, loud: u64) needs { std.sys.Net, std.sys.Process } {
+    let cmd = std.sys.argv_command(l.launch(loud))
+    cmd.stdout = .File { path: l.log(), append: false }
+    cmd.stderr = .MergeStdout
+    let code = try { match std.sys.Process.run_status(cmd)?.status { .Code { code } => code.to_i32(), _ => 0i32 - 1i32 } } catch { std.sys.IoError { .. } => 127i32 }
+    l.desk.with { mut d => d.over = .Some(code) }
+    l.air.ring()
+}

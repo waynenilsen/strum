@@ -1,0 +1,61 @@
+/// Between the state on the screen and the threads behind it.
+namespace strum.live
+
+/// What an answer still to come is for.
+struct Due { no: u64, want: strum.Want }
+pub struct Dues { priv all: Vec<Due> = [], priv count: u64 = 0 }
+pub fn Dues.new() -> Dues { Dues {} }
+
+/// Takes the screen's wishes to the threads.
+pub fn Live.carry_out(l: Live, mut s: strum.State, mut due: Dues) needs { std.sys.Net, std.sys.Fs } {
+    for o in std.mem.take(mut s.orders) {
+        match o {
+            .Say(word) => l.say(word.clone())
+            .Key(key) => l.use_key(key)
+            .Again => l.again()
+            .SignIn(client) => l.begin(client)
+            .Cancel => l.give_up()
+            .Page(url) => l.show_page(url)
+            .SignOut => l.sign_out("")
+        }
+    }
+    for a in std.mem.take(mut s.asks) {
+        due.count += 1
+        let method = match a.call.method { .Get => "GET", .Put => "PUT", .Post => "POST", .Delete => "DELETE" }
+        let (url, px) = if a.want is .Cover(art, px) { (art.clone(), px) } else { ("${strum.wire.API}${a.call.path}", 0u64) }
+        l.ask(Job { no: due.count, method, url, body: a.call.body.clone(), token: px == 0, px })
+        due.all.push(Due { no: due.count, want: a.want.clone() })
+    }
+}
+
+/// Brings back what they have to say, for the next `Wake`.
+pub fn Live.bring_back(l: Live, mut s: strum.State, mut due: Dues) needs { std.sys.Net } {
+    let (events, done) = l.news()
+    for e in events { s.heard.push(e.clone()) }
+    for d in done {
+        let at = 0u64
+        while at < due.all.len() && due.all[at].no != d.no { at += 1 }
+        if at >= due.all.len() { continue }
+        let want = due.all[at].want.clone()
+        let _ = due.all.swap_remove(at) ?? Due { no: 0, want: .Nothing }
+        if want is .Cover(art, px) {
+            if d.side > 0 { s.pictures.push(strum.Picture { art: art.clone(), px, side: d.side, rgba: d.body.clone() }) }
+            // Not reached: worth asking again when it's next wanted.
+            else if d.status == 0 { s.sought.remove(strum.cover_key(art, px)) }
+        } else { s.inbox.push(strum.Reply { want, status: d.status, body: std.text.from_utf8_lossy(d.body) }) }
+    }
+}
+
+// --- Without a window ---
+
+/// A message due later, as the window would send it.
+pub struct Later { pub at: u64, pub msg: strum.Msg }
+
+/// Gives the state a message, the way the window does.
+pub fn hand(mut s: strum.State, mut later: Vec<Later>, move m: strum.Msg) needs { std.sys.Clock } {
+    let now = wall_ms()
+    s.now_ns = now * 1000000
+    let cmds = ui.Cmds.new<strum.Msg>()
+    strum.update(mut s, move m, mut cmds)
+    while cmds.pop() is .Some(e) { if e is .After { delay_ns, msg } { later.push(Later { at: now + delay_ns / 1000000, msg }) } }
+}

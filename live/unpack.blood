@@ -1,0 +1,46 @@
+/// Takes one file out of a tar archive as it comes in, so that neither is ever whole in memory.
+namespace strum.live
+
+struct Unpack { priv buf: std.bytes.Bytes = std.bytes.Bytes.new(), priv left: u64 = 0, priv pad: u64 = 0, priv ours: bool = false, name: str, found: bool = false, done: bool = false, broken: bool = false }
+
+priv fn octal(b: [u8]) -> u64 {
+    let n = 0u64
+    for i in 0..b.len { if b[i] >= '0' && b[i] <= '7' { n = n * 8 + (b[i] - '0').to_u64() } else if n > 0 { break } }
+    n
+}
+
+/// Takes the archive's next bytes, and adds what's in them of the file to `out`.
+fn Unpack.feed(mut u: Unpack, bytes: [u8], mut out: Vec<u8>) {
+    u.buf.push_bytes(bytes)
+    while !u.done && !u.broken {
+        if u.left > 0 {
+            let n = std.num.min(u.left, u.buf.len())
+            if n == 0 { return }
+            if u.ours { out.push_bytes(u.buf.view_of()[0..n]) }
+            u.buf.consume(n)
+            u.left -= n
+            if u.left > 0 { return }
+            if u.ours { u.done = true; return }
+        }
+        let skip = std.num.min(u.pad, u.buf.len())
+        u.buf.consume(skip)
+        u.pad -= skip
+        if u.pad > 0 || u.buf.len() < 512 { return }
+        let h = u.buf.view_of()[0..512].to_vec()
+        u.buf.consume(512)
+        if h[0] == 0u8 { u.done = true; return }
+        let sum = 0u64
+        for i in 0..512 { sum += if i >= 148 && i < 156 { 32 } else { h[i].to_u64() } }
+        if octal(h[148..156]) != sum { u.broken = true; return }
+        let end = 0u64
+        while end < 100 && h[end] != 0u8 { end += 1 }
+        let path = std.text.from_utf8_lossy(h[0..end])
+        let parts = path.split("/")
+        u.left = octal(h[124..136])
+        u.pad = (512 - u.left % 512) % 512
+        u.ours = (h[156] == '0' || h[156] == 0u8) && parts[parts.len() - 1] == u.name && u.left > 0
+        if u.ours { u.found = true }
+    }
+}
+/// The whole file has come out.
+fn Unpack.whole(u: Unpack) -> bool { u.done && u.found && u.left == 0 }

@@ -1,0 +1,52 @@
+/// The server's side of a WebSocket: what Soloist listens on.
+namespace strum.sim
+
+/// One program listening to Soloist.
+pub struct Ear { pub inbox: std.bytes.Bytes = std.bytes.Bytes.new(), pub out: std.bytes.Bytes = std.bytes.Bytes.new(), pub open: bool = false, pub closing: bool = false }
+
+pub fn Ear.say(mut e: Ear, text: str) {
+    if !e.open { return }
+    e.out.push_byte(0x81u8)
+    let n = text.len()
+    if n < 126 { e.out.push_byte(n.to_u8()) }
+    else if n < 65536 { e.out.push_byte(126u8); e.out.push_byte((n >> 8).to_u8()); e.out.push_byte((n & 255).to_u8()) }
+    else { e.out.push_byte(127u8); for i in 0..8 { e.out.push_byte(((n >> (56 - 8 * i)) & 255).to_u8()) } }
+    e.out.push_str(text)
+}
+pub fn Ear.ping(mut e: Ear) { e.out.push_bytes([0x89u8, 2u8, 'h', 'i']) }
+
+/// Answers the opening request. True when the conversation has just begun.
+fn Ear.greet(mut e: Ear) -> bool {
+    let raw = std.text.from_utf8_lossy(e.inbox.view_of())
+    if !raw.contains("\r\n\r\n") { return false }
+    let head = raw.split("\r\n\r\n")[0].clone()
+    let key = ""
+    for line in head.split("\r\n") { if lower(line).starts_with("sec-websocket-key:") { key = line[18..line.len()].trim().clone() } }
+    e.inbox.consume(head.len() + 4)
+    if key.is_empty() || !lower(head).contains("upgrade: websocket") { e.out.push_str("HTTP/1.1 400 Bad Request\r\n\r\n"); e.closing = true; return false }
+    let accept = std.enc.base64_str(std.crypto.sha1("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"), .Standard)
+    e.out.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n")
+    e.open = true
+    true
+}
+/// The next message sent to Soloist, if it has all come.
+fn Ear.next(mut e: Ear) -> Option<str> {
+    loop {
+        let b = e.inbox.view_of()
+        if b.len < 6 { return .None }
+        let op = b[0] & 0x0fu8
+        let n = (b[1] & 0x7fu8).to_u64()
+        // A client that doesn't mask is broken, and is dropped.
+        if b[1] & 0x80u8 == 0u8 { e.closing = true; return .None }
+        let from = 2u64
+        if n == 126 { from = 4 } else if n == 127 { from = 10 }
+        if b.len < from + 4 { return .None }
+        if from > 2 { n = 0; for i in 2..from { n = (n << 8) | b[i].to_u64() } }
+        if b.len < from + 4 + n { return .None }
+        let data: Vec<u8> = []
+        for i in 0..n { data.push(b[from + 4 + i] ^ b[from + i % 4]) }
+        e.inbox.consume(from + 4 + n)
+        if op == 8u8 { e.closing = true; return .None }
+        if op == 1u8 { return .Some(std.text.from_utf8_lossy(data)) }
+    }
+}

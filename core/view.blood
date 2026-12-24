@@ -464,18 +464,14 @@ priv fn gate(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
         v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(24.0, if h > 700.0 { 72.0 } else { 28.0 }) }) { mut v =>
             v.col("col", ui.Box { w: .Fixed(col), gap: 16.0 }) { mut v =>
                 say(mut v, "name", "Strum", 40.0, ui.FACE_BOLD, rgb(ACCENT))
-                let playback = s.gate is .Playback
                 if !s.browser.is_empty() {
                     say(mut v, "t", "Finish in your browser", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
                     prose(mut v, "m", "Sign in to Spotify there and choose Agree. Strum goes on by itself.", 16.0, rgb(DIM))
                     prose(mut v, "m2", "If no browser opened, open this address on this computer:", 14.0, rgb(DIM))
                     entry(mut v, "url", "Sign-in address", s.browser, { move _ => .Wake })
                     pill(mut v, "x", "Cancel", false, .Cancel)
-                } else if playback {
-                    say(mut v, "t", "One more step to play here", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
-                    prose(mut v, "m", "Spotify won’t let your own app’s sign-in play music on this computer. A second sign-in, under the name of Spotify’s desktop app, can. Strum uses it only for playing.", 16.0, rgb(DIM))
-                    pill(mut v, "go", "Allow playing here", true, .SignIn)
-                    pill(mut v, "x", "Not now", false, .Cancel)
+                } else if s.gate is .Setup {
+                    setup(mut v, s)
                 } else {
                     say(mut v, "t", "Sign in to Spotify", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
                     prose(mut v, "m", "Playing needs Spotify Premium, and an app of your own at developer.spotify.com. Make one there, add this redirect address, then paste its Client ID here.", 16.0, rgb(DIM))
@@ -487,6 +483,38 @@ priv fn gate(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
             }
         }
     }
+}
+
+/// Getting this computer to play: a key, a download, and being picked once in a Spotify app.
+priv fn setup(mut v: ui.View<Msg>, s: State) {
+    match s.deck {
+        .Key => {
+            say(mut v, "t", "Play on this computer", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+            prose(mut v, "m", "Spotify’s own player, Soloist, makes the sound here. It needs a key from your Premium account: create one on Spotify’s page and paste it here.", 16.0, rgb(DIM))
+            pill(mut v, "page", "Open Spotify’s page", false, .KeyPage)
+            prose(mut v, "where", "developer.spotify.com/dashboard/soloist", 14.0, rgb(DIM))
+            entry(mut v, "key", "Soloist key", s.key, { move t => .Key(move t) })
+            pill(mut v, "go", "Use this key", true, .UseKey)
+            pill(mut v, "x", "Not now", false, .Cancel)
+        }
+        .Pairing => {
+            say(mut v, "t", "Pick “Strum” once", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+            prose(mut v, "m", "Open Spotify on your phone or laptop, on the same Wi-Fi as this computer. Play something, open its list of devices, and choose Strum.", 16.0, rgb(DIM))
+            prose(mut v, "m2", if s.pending is .Some(_) { "Your song starts by itself after that. You only do this once." } else { "You only do this once." }, 16.0, rgb(DIM))
+            pill(mut v, "x", "Not now", false, .Cancel)
+        }
+        .Broken => {
+            say(mut v, "t", "Playing here isn’t working", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+            pill(mut v, "go", "Try again", true, .Setup)
+            pill(mut v, "x", "Not now", false, .Cancel)
+        }
+        _ => {
+            say(mut v, "t", if s.deck is .Fetching { "Getting Spotify’s player" } else { "Starting Spotify’s player" }, 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+            prose(mut v, "m", "It comes straight from Spotify, about 15 MB, and only once in a while.", 16.0, rgb(DIM))
+            pill(mut v, "x", "Not now", false, .Cancel)
+        }
+    }
+    if !s.deck_note.is_empty() { prose(mut v, "why", s.deck_note, 15.0, rgb(ACCENT)) }
 }
 
 /// The lists, for a column `w` wide.

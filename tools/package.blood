@@ -1,6 +1,0 @@
-/// Developer tools: `strum.tools.main` decodes an Ogg Vorbis file to raw 32-bit float samples.
-Package {
-    name: "strum.tools"
-    entry: "strum.tools.main"
-    deps: [Dep { name: "strum.play" }]
-}

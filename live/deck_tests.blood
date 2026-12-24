@@ -1,0 +1,245 @@
+/// Soloist's whole life on this computer, and playing through it, from the touch to the speaker.
+namespace strum.live
+
+/// Signed in, the library on screen, Soloist not here yet.
+priv fn begun(w: view std.sync.Shared<std.sync.Mutex<World>>) -> Rig needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let r = Rig.new(session(w, "demo"))?
+    r.s.found = [strum.Song { uri: song("Glacier Bay"), title: "Glacier Bay", ms: 20000 }, strum.Song { uri: song("Hungarian Dance No. 5"), title: "Hungarian", ms: 45850 }]
+    r.run(w, 500)
+    r
+}
+priv fn pick(w: view std.sync.Shared<std.sync.Mutex<World>>) { on(w) { mut w => w.sim.db.put("pair", "next", "{\"user\":\"demo\"}") } }
+/// The same with Soloist set up and playing for the account.
+priv fn paired(w: view std.sync.Shared<std.sync.Mutex<World>>) -> Rig needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let r = begun(w)?
+    r.does(.Key(strum.sim.KEY))
+    r.does(.UseKey)
+    r.run(w, 1500)
+    pick(w)
+    r.run(w, 1000)
+    assert r.s.deck is .Ready
+    r
+}
+/// What the account's player is doing: where, and which track.
+priv fn sounding(w: view std.sync.Shared<std.sync.Mutex<World>>) -> str {
+    let said = on<str>(w) { mut w =>
+        let p = w.sim.settle("demo")
+        let here = if w.soloist.len() > 0 { p.device == w.soloist[0].id } else { false }
+        let all = if !p.playing { "silent" } else { "${if here { "here" } else { "elsewhere" }} ${if p.at < p.list.len() { p.list[p.at].clone() } else { "" }}" }
+        all
+    }
+    said.clone()
+}
+priv fn id(name: str) -> str { strum.sim.id_for("track ${name}") }
+
+test "from nothing to music: the key, the download, being picked, playing" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = begun(w)?
+        defer r.close()
+        assert r.story() == "Key"
+        r.does(.Play(.Found, 0))
+        r.run(w, 300)
+        assert r.s.gate is .Setup && sounding(w) == "silent"
+        r.does(.Key(strum.sim.KEY))
+        r.does(.UseKey)
+        r.run(w, 2000)
+        assert r.story() == "Key, Fetching, Starting, Pairing"
+        pick(w)
+        r.run(w, 2000)
+        // The song that was asked for before any of it starts by itself.
+        assert r.s.deck is .Ready && r.s.playing && r.s.here && !(r.s.gate is .Setup)
+        assert sounding(w) == "here ${id("Glacier Bay")}"
+        r.run(w, 20000)
+        assert sounding(w) == "here ${id("Hungarian Dance No. 5")}"
+        assert (if r.s.song is .Some(x) { x.uri == song("Hungarian Dance No. 5") } else { false })
+    }
+}
+test "every control reaches Soloist, and what it does comes back" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.does(.Play(.Found, 1))
+        r.run(w, 1000)
+        assert sounding(w) == "here ${id("Hungarian Dance No. 5")}"
+        r.does(.Toggle)
+        r.run(w, 500)
+        assert sounding(w) == "silent" && !r.s.playing
+        r.does(.Toggle)
+        r.does(.Seek(0.5f32))
+        r.does(.SetLoud(0.25f32))
+        r.does(.Shuffle)
+        r.run(w, 1000)
+        let (ms, shuffle, level) = on(w) { mut w => let p = w.sim.settle("demo"); (p.ms, p.shuffle, if w.sim.db.devices.get(p.device) is .Some(d) { d.volume } else { 0 }) }
+        assert ms > 22000 && ms < 25000 && shuffle && level == 25
+        assert r.s.shuffle && r.s.playing
+        r.does(.Previous)
+        r.run(w, 500)
+        assert on(w) { mut w => w.sim.settle("demo").ms < 2000 }
+        r.does(.RowDrop(.Found, 0, 200.0f32))
+        r.run(w, 300)
+        r.does(.Next)
+        r.run(w, 1000)
+        assert sounding(w) == "here ${id("Glacier Bay")}"
+    }
+}
+test "it's still set up after Strum is closed and opened again" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        r.l.silence()
+        let _ = r.turn(w)
+        assert on(w) { mut w => w.soloist.len() == 0 }
+        r.close()
+        let again = begun(w)?
+        defer again.close()
+        again.run(w, 1500)
+        assert again.s.deck is .Ready && again.story() == "Starting"
+        assert asked(w, "soloist_release") == 1
+        again.does(.Play(.Found, 0))
+        again.run(w, 1000)
+        assert sounding(w) == "here ${id("Glacier Bay")}"
+    }
+}
+test "a key that's refused is asked for again" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = begun(w)?
+        defer r.close()
+        r.does(.Key("wrong-key"))
+        r.does(.UseKey)
+        r.run(w, 1500)
+        pick(w)
+        r.run(w, 3000)
+        assert r.s.deck is .Key && r.s.deck_note.contains("couldn’t sign in with that key")
+        r.does(.Key(strum.sim.KEY))
+        r.does(.UseKey)
+        r.run(w, 2000)
+        assert r.s.deck is .Pairing
+        pick(w)
+        r.run(w, 1000)
+        assert r.s.deck is .Ready
+    }
+}
+test "a download that fails, breaks off or arrives damaged can be tried again" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = begun(w)?
+        defer r.close()
+        r.does(.Key(strum.sim.KEY))
+        for bad in ["soloist-gone", "soloist-cut", "soloist-damaged"] {
+            fault(w, bad)
+            r.does(.UseKey)
+            r.run(w, 500)
+            assert r.s.deck is .Key && !r.s.deck_note.is_empty()
+            assert !there(r.l.bin())
+        }
+        r.does(.UseKey)
+        r.run(w, 1500)
+        assert r.s.deck is .Pairing
+    }
+}
+test "a build that has run out is replaced by itself" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        r.l.silence()
+        let _ = r.turn(w)
+        r.close()
+        fault(w, "soloist-expired")
+        let again = begun(w)?
+        defer again.close()
+        again.run(w, 1500)
+        assert again.s.deck is .Ready && again.story() == "Starting, Fetching, Starting"
+        assert asked(w, "soloist_release") == 2
+    }
+}
+test "it comes back after a crash, and says so when it can't" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        fault(w, "soloist-crash")
+        r.run(w, 300)
+        assert !(r.s.deck is .Ready)
+        r.run(w, 3000)
+        assert r.s.deck is .Ready
+        fault(w, "soloist-crash", 1000)
+        r.run(w, 12000)
+        assert r.s.deck is .Broken && r.s.deck_note.contains("Soloist stopped")
+        on(w) { mut w => w.sim.db.put("fault", "soloist-crash", "-") }
+        r.does(.Setup)
+        r.run(w, 3000)
+        assert r.s.deck is .Ready
+    }
+}
+test "someone else's speaker takes over, and Strum follows" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.does(.Play(.Found, 0))
+        r.run(w, 1000)
+        on(w) { mut w => let p = w.sim.settle("demo"); for k in w.sim.db.devices.all() { if k.name.starts_with("Kitchen") { p.device = k.id.clone() } }; w.sim.keep("demo", p) }
+        r.run(w, 3000)
+        assert !r.s.here && r.s.speaker.starts_with("Kitchen")
+        r.does(.Sheet(.Speakers))
+        r.run(w, 500)
+        for i in 0..r.s.speakers.len() { if r.s.speakers[i].id.is_empty() { r.does(.Speaker(i)); break } }
+        r.run(w, 3000)
+        assert r.s.here && sounding(w).starts_with("here")
+    }
+}
+test "Spotify not knowing the new speaker yet is waited out" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        fault(w, "unlisted", 3)
+        r.does(.Play(.Found, 0))
+        r.run(w, 6000)
+        assert sounding(w) == "here ${id("Glacier Bay")}" && r.s.playing && r.s.toast.is_empty()
+    }
+}
+test "signing out stops the music and forgets the account, even if Soloist won't listen" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.does(.Play(.Found, 0))
+        r.run(w, 1000)
+        on(w) { mut w => w.stubborn = true }
+        r.does(.SignOut)
+        r.run(w, 8000)
+        assert on(w) { mut w => w.soloist.len() == 0 } && !read(HOME).on()
+        assert !there(r.l.keep_at("credentials/api_key")) && !there(r.l.keep_at("credentials/user"))
+        assert r.hand.leg is .Rest
+    }
+}
+test "one left over from a Strum that was cut off is stopped first" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        // The pid it left is another program's by now, which is left alone.
+        std.sys.Fs.write("/proc/77/stat", strum.sim.bytes_of("77 (firefox) S 1\n"))?
+        on(w) { mut w => w.signals = [] }
+        r.l.silence()
+        assert on(w) { mut w => w.signals.len() == 0 }
+        std.sys.Fs.write("/proc/77/stat", strum.sim.bytes_of("77 (soloist) S 1\n"))?
+        r.l.silence()
+        assert on(w) { mut w => w.signals.len() == 1 }
+    }
+}

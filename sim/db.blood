@@ -10,10 +10,8 @@ namespace strum.sim
 @derive(std.Json) pub struct Album { pub id: str, pub name: str, pub artists: Vec<str>, pub date: str, pub tracks: Vec<str> }
 @derive(std.Json) pub struct Track {
     pub id: str, pub name: str, pub artists: Vec<str>, pub album: str, pub number: u64, pub ms: u64
-    pub explicit: bool, pub audio: str, pub locked: bool
+    pub explicit: bool, pub locked: bool
 }
-@derive(std.Json) pub struct Encoding { pub format: u64, pub id: str, pub path: str, pub size: u64 }
-@derive(std.Json) pub struct Audio { pub name: str, pub files: Vec<Encoding>, pub credit: str, pub license: str, pub source: str }
 @derive(std.Json) pub struct Playlist { pub id: str, pub name: str, pub owner: str, pub about: str, pub tracks: Vec<str> }
 @derive(std.Json) pub struct Shelf { pub songs: Vec<str>, pub albums: Vec<str>, pub recent: Vec<str> }
 @derive(std.Json) pub struct Device { pub id: str, pub user: str, pub name: str, pub kind: str, pub volume: u64 }
@@ -21,6 +19,8 @@ namespace strum.sim
     pub device: str = "", pub context: str = "", pub list: Vec<str> = [], pub at: u64 = 0, pub queue: Vec<str> = []
     pub playing: bool = false, pub ms: u64 = 0, pub since: u64 = 0, pub shuffle: bool = false, pub repeat: str = "off"
 }
+/// Whose Soloist key it is, or who is about to pick Soloist in a Spotify app.
+@derive(std.Json) pub struct Owner { pub user: str }
 /// A thing going wrong on purpose, `left` more times.
 @derive(std.Json) pub struct Fault { pub left: u64 }
 
@@ -49,12 +49,11 @@ pub struct Db {
     pub codes: Table<Code> = Table.new<Code>()
     pub refreshes: Table<Grant> = Table.new<Grant>()
     pub accesses: Table<Grant> = Table.new<Grant>()
-    /// What the access point hands out in place of a token: secret to user.
-    pub credentials: Table<Grant> = Table.new<Grant>()
+    pub keys: Table<Owner> = Table.new<Owner>()
+    pub pairs: Table<Owner> = Table.new<Owner>()
     pub artists: Table<Artist> = Table.new<Artist>()
     pub albums: Table<Album> = Table.new<Album>()
     pub tracks: Table<Track> = Table.new<Track>()
-    pub audio: Table<Audio> = Table.new<Audio>()
     pub playlists: Table<Playlist> = Table.new<Playlist>()
     pub shelves: Table<Shelf> = Table.new<Shelf>()
     pub devices: Table<Device> = Table.new<Device>()
@@ -82,11 +81,11 @@ pub fn Db.apply(mut db: Db, line: str) fails { std.json.Bad } {
         "code" => db.codes.set(k, row<Code>(v)?),
         "refresh" => db.refreshes.set(k, row<Grant>(v)?),
         "access" => db.accesses.set(k, row<Grant>(v)?),
-        "credential" => db.credentials.set(k, row<Grant>(v)?),
+        "key" => db.keys.set(k, row<Owner>(v)?),
+        "pair" => db.pairs.set(k, row<Owner>(v)?),
         "artist" => db.artists.set(k, row<Artist>(v)?),
         "album" => db.albums.set(k, row<Album>(v)?),
         "track" => db.tracks.set(k, row<Track>(v)?),
-        "audio" => db.audio.set(k, row<Audio>(v)?),
         "playlist" => db.playlists.set(k, row<Playlist>(v)?),
         "shelf" => db.shelves.set(k, row<Shelf>(v)?),
         "device" => db.devices.set(k, row<Device>(v)?),

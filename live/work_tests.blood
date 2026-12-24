@@ -5,9 +5,9 @@ priv fn me() -> Job { Job { no: 9, method: "GET", url: "https://api.spotify.com/
 priv fn text(d: Done) -> str { std.text.from_utf8_lossy(d.body) }
 
 test "a request carries the account's token" {
-    let w = provide { std.sys.SystemFs } { new_world() }
+    let w = new_world()
     defer end(move w)
-    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
         let r = Rig.new(session(w, "demo"))?
         defer r.close()
         let d = r.l.carry(me())
@@ -15,9 +15,9 @@ test "a request carries the account's token" {
     }
 }
 test "without an account nothing is sent" {
-    let w = provide { std.sys.SystemFs } { new_world() }
+    let w = new_world()
     defer end(move w)
-    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
         let r = Rig.new(Session {})?
         defer r.close()
         assert r.l.carry(me()).status == 401
@@ -25,9 +25,9 @@ test "without an account nothing is sent" {
     }
 }
 test "a token turned down is replaced once" {
-    let w = provide { std.sys.SystemFs } { new_world() }
+    let w = new_world()
     defer end(move w)
-    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
         let r = Rig.new(session(w, "demo"))?
         defer r.close()
         on(w) { mut w => w.sim.db.put("access", "access-0", "-") }
@@ -36,9 +36,9 @@ test "a token turned down is replaced once" {
     }
 }
 test "it waits when told to, and tries again after an error" {
-    let w = provide { std.sys.SystemFs } { new_world() }
+    let w = new_world()
     defer end(move w)
-    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
         let r = Rig.new(session(w, "demo"))?
         defer r.close()
         fault(w, "rate-limit")
@@ -52,9 +52,9 @@ test "it waits when told to, and tries again after an error" {
     }
 }
 test "offline it gives up soon" {
-    let w = provide { std.sys.SystemFs } { new_world() }
+    let w = new_world()
     defer end(move w)
-    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
         let r = Rig.new(session(w, "demo"))?
         defer r.close()
         on(w) { mut w => w.offline = true }
@@ -64,9 +64,9 @@ test "offline it gives up soon" {
     }
 }
 test "a change is never sent twice after an error" {
-    let w = provide { std.sys.SystemFs } { new_world() }
+    let w = new_world()
     defer end(move w)
-    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
         let r = Rig.new(session(w, "demo"))?
         defer r.close()
         fault(w, "server-error")
@@ -75,9 +75,9 @@ test "a change is never sent twice after an error" {
     }
 }
 test "a cover arrives as a picture, a broken one as nothing" {
-    let w = provide { std.sys.SystemFs } { new_world() }
+    let w = new_world()
     defer end(move w)
-    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
         let r = Rig.new(Session {})?
         defer r.close()
         let art = "https://i.scdn.co/image/300-${strum.sim.id_for("album Jazz Sampler")}"

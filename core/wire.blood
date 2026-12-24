@@ -130,10 +130,9 @@ pub fn transfer(device: str) -> Call {
 pub fn on_device(call: Call, device: str) -> Call {
     Call { method: call.method, path: "${call.path}?device_id=${enc(device)}", body: call.body.clone() }
 }
-/// Plays `uris` on one speaker from the first of them, `ms` in.
-pub fn hand_over(device: str, uris: Vec<str>, ms: u64) -> Call {
-    let call = Call { method: .Put, path: "/me/player/play", body: std.json.encode(PlayFrom { uris: uris.clone(), position_ms: ms }) }
-    on_device(call, device)
+/// Plays `uris` from the first of them, `ms` in.
+pub fn play_at(uris: Vec<str>, ms: u64) -> Call {
+    Call { method: .Put, path: "/me/player/play", body: std.json.encode(PlayFrom { uris: uris.clone(), position_ms: ms }) }
 }
 /// Plays `context` (an album or playlist URI) from `track`, or `uris` from it when there's no context.
 pub fn play(context: str, uris: Vec<str>, track: str) -> Call {

@@ -29,15 +29,3 @@ pub fn hex(b: [u8]) -> str {
     for i in 0..b.len { out.push_byte(d.byte((b[i] >> 4).to_u64())); out.push_byte(d.byte((b[i] & 15u8).to_u64())) }
     out.to_str() ?? ""
 }
-pub fn unhex(s: str) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    let _ = try { out.push_hex_decoded(s)? } catch { _ => 0u64 }
-    out.into_vec()
-}
-/// The key a file is encrypted with.
-pub fn file_key(file: str) -> [u8; 16] {
-    let h = std.crypto.sha1("strum sim track key ${file}")
-    let k: [u8; 16] = [0u8; 16]
-    for i in 0..16 { k[i] = h[i] }
-    k
-}

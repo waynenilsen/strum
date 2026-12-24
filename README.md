@@ -3,12 +3,14 @@
 A touch-first Spotify player for Linux, written in [Blood](https://github.com/anomalyco/blood). It's one native
 program of about 4 MB: open the window at any size, press play, and the sound comes from that computer.
 
-Everything is Blood and its own standard, `http` and `ui` packages. The Spotify protocol, encryption, Vorbis and
-JPEG decoding, and the connection to PipeWire or PulseAudio are written here, with no other libraries.
+The sound is made by [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player without a
+screen, which Strum fetches from Spotify, starts, drives and stops. Everything else is Blood and its own standard, `http`
+and `ui` packages, with no other libraries.
 
-> **Tested against a simulated Spotify, not yet with a real account.** Playback uses Spotify's unofficial protocol,
-> as librespot does. Spotify doesn't support that, can break it at any time, and its terms may not allow it.
-> It needs Premium. Songs are streamed and never saved.
+> **Not yet played with a real account.** Signing in and the library have been used with one. Playing has been tested
+> against a stand-in, and against the real Soloist as far as it goes without an account: fetching, unpacking, the key,
+> starting, and waiting to be picked. It needs Premium. Soloist is closed source and Spotify's to hand out, so it isn't in
+> this repository or in what Strum builds.
 
 ## Building and installing
 
@@ -26,10 +28,16 @@ sh share/install.sh        # to ~/.local
 2. If the app belongs to someone else, they add your account under User Management.
 3. Open Strum, type the app's Client ID and press "Sign in with Spotify". Your browser opens; agree there. Strum never sees your password.
 
-Spotify may not accept that sign-in for playing on this computer. If so, Strum asks for a second one, for playback only,
-which goes through Spotify's own desktop app ID.
+### Playing on this computer, once
 
-The sign-in is kept in `~/.config/strum/session.json`, readable only by you. "Sign out of Spotify", at the end of the Library, forgets it.
+1. Strum asks for a Soloist key: "Open Spotify's page", create one there, and paste it.
+2. Strum fetches Soloist (about 15 MB) and starts it.
+3. In Spotify on a phone or laptop on the same Wi-Fi, play something and choose "Strum" in the list of devices.
+
+Soloist, its key and its cache (500 MB at most) are in `~/.local/share/strum`. It wants glibc 2.38 or newer. Each build
+of it works for 90 days; Strum fetches the next one by itself.
+
+The sign-in is kept in `~/.config/strum/session.json`, readable only by you. "Sign out of Spotify", at the end of the Library, forgets it and the key.
 
 `strum --demo` looks around a made-up library without an account or sound.
 
@@ -38,60 +46,56 @@ The sign-in is kept in `~/.config/strum/session.json`, readable only by you. "Si
 | Folder | What's in it |
 | --- | --- |
 | `core` | State, behavior, screens and the Web API's shapes. No I/O. |
-| `play` | Spotify's playback protocol, encryption, Vorbis and the PulseAudio protocol. Bytes in, bytes out; no I/O. |
-| `live` | The threads: signing in, web requests, loading tracks, sounding them. What they share is private to this package. |
+| `live` | The threads: signing in, web requests, and looking after Soloist. What they share is private to this package. |
 | `app` | The window, joining `core` to `live` |
 | `cli` | `strum-cli`: the same without a window, for scripts and trying things out |
-| `sim` | `strum-sim`: a stand-in for Spotify |
+| `sim` | `strum-sim`: a stand-in for Spotify, and for Soloist |
 | `pkg` | Blood 0.0.21's UI packages (MIT, see their `LICENSE`), extended for touch |
 
 ## Testing
 
 ```sh
-blood test core play live sim
+blood test core live sim
 ```
 
-These run in memory. Playing is tested from the order to the samples that reach the sound card, with a simulated Spotify,
-sound server, browser and clock in place of the real ones (`live/world_tests.blood`), so nothing waits or opens a socket.
+These run in memory: the whole of Strum but its window, with a simulated Spotify, Soloist, browser and clock in place of the
+real ones (`live/world_tests.blood`), so nothing waits or opens a socket.
 
-A few checks need real sockets, threads and a sound server:
+A few checks need real sockets, threads and programs:
 
 ```sh
 blood build strum.sim.main -o target/strum-sim
 blood build strum.cli.main -o target/strum-cli
-sh tests/music.sh music
-sh tests/run.sh "$PWD/music"
+sh tests/run.sh
 ```
 
 ### The simulated Spotify
 
-`strum-sim` has the sign-in pages, the Web API, the access point, track keys and encrypted audio, over one database file
-(`strum-sim.db`) that the command line can change while it runs. Run it without arguments for the full list.
+`strum-sim` has the sign-in pages, the Web API, covers and Soloist's download, over one database file (`strum-sim.db`) that
+the command line can change while it runs. The Soloist it hands out is itself: under that name it takes the same
+arguments, writes the same files and log lines, and speaks the same messages as the real one, but only keeps time.
+Run it without arguments for the full list.
 
 ```sh
-target/strum-sim seed --music "$PWD/music"
+target/strum-sim seed
 target/strum-sim serve &
 STRUM_SPOTIFY=http://127.0.0.1:7777 target/strum     # Client ID 57a3e57a3e57a3e57a3e57a3e57a3e00, account demo, password demo
+                                                     # Soloist key strum-sim-soloist-key
+target/strum-sim pair demo                           # chooses "Strum" in the listener's Spotify app
 target/strum-sim fault rate-limit 3                  # the next three requests are told to slow down
 ```
 
 Accounts: `demo`, `free` (no Premium) and `outsider` (not on the app's list), each with its name as the password.
-The access point's private key in `sim/keys.blood` is a throwaway made for this.
 
 ## Good to know
 
-- The encryption and TLS haven't been audited, neither Strum's nor Blood's.
+- TLS is Blood's own, and hasn't been audited.
 - Upstream Blood ignores touchscreens on Wayland. `pkg/ui/linux/touch_linux.c` adds them: a tap taps, a vertical drag
   scrolls and flings, a sideways drag reaches the control under it. It compiles but hasn't been run on a touchscreen.
 - Web playlists you don't own may be closed to your app; that's Spotify's rule for new apps.
 
 ## Credits
 
-`play` is ported from [librespot](https://github.com/librespot-org/librespot) (MIT, see `play/LICENSE-librespot`).
 [Riff](https://github.com/Diegovsky/riff) was the reference for features and API routes; none of its code is used.
-
-The test recordings, fetched by `tests/music.sh` from [librosa's collection](https://github.com/librosa/data), are:
-"Vibe Ace" and "Dance of the Sugar Plum Fairy" by Kevin MacLeod, "Solo Trumpet 06" by Mihai Sorohan, "Jesu geh voran" by
-Stefan Balke, "Accelerating Snare" by Brian McFee and "Bird Whistling, Robin" by InspectorJ (all CC BY 4.0), and Hungarian
-Dance No. 5 by the US Army Strings and "Glacier Bay" by the National Park Service (public domain).
-`live/fixtures/sweep.ogg` was made for the tests.
+The simulator's library names real recordings by Kevin MacLeod, Mihai Sorohan, Stefan Balke, Brian McFee, InspectorJ, the US
+Army Strings and the National Park Service, but holds none of them.

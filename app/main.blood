@@ -1,9 +1,7 @@
-/// The native entry: one window, and behind it the threads that talk to Spotify and make the sound.
+/// The native entry: one window, and behind it the threads that talk to Spotify and look after Soloist.
 namespace strum.native
 
 @derive(Copy, Eq) priv enum Win { Main }
-/// What an answer still to come is for.
-priv struct Due { no: u64, want: strum.Want }
 
 const HELP: str = "strum: a touch player for Spotify
 
@@ -25,11 +23,9 @@ pub fn main() -> u8 {
         let session = strum.live.read(path)
         let code = provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: local, allow_private_ips: local }) } {
             try {
-                if session.device.is_empty() { session.device = strum.live.new_device()? }
                 run(sim, path, session)?
             } catch {
                 std.sys.IoError { path: p, .. } => { std.sys.Stdio.eprintln("strum: trouble with ${p}"); 1u8 },
-                std.os.Errno { code } => { std.sys.Stdio.eprintln("strum: system error ${code}"); 1u8 },
             }
         }
         code
@@ -81,22 +77,26 @@ priv fn hang(mut s: strum.State, mut w: ui.Window) needs { ui.WindowHost } {
 }
 
 priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
-    needs { http.Client, http.HostLookup, std.os.Libc, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
-    let l = strum.live.Live.new(sim, path, session.clone())?
+    needs { http.Client, http.HostLookup, std.os.Libc, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
+    let l = strum.live.Live.new(sim, path, strum.live.den_path(sim), session.clone())?
     defer l.close()
     let s = strum.State { client: session.client.clone(), volume: (session.loud ?? 80).to_f32() / 100.0, gate: if session.on() { .Open } else { .Start } }
-    l.loud(s.volume)
+    // Before any thread starts, so that none of them is ended by a signal instead.
+    let told = stops()?
+    defer told.close() ?? ()
     scope {
-        let a = fork { l.loading() }
-        let b = fork { l.sounding() }
+        let a = fork { l.mind() }
+        let b = fork { l.keep() }
         let c = fork { l.signing(strum.wire.SCOPES) }
         let d = fork { l.work() }
         let e = fork { l.work() }
         let f = fork { l.work() }
+        let g = fork { heed(l) }
         if session.on() { s.load() }
         let code = show(l, mut s)
         l.quit()
         l.remember((s.volume * 100.0 + 0.5).to_u64())
+        l.silence()
         // The window is gone, and nothing unfinished is worth keeping the process for.
         std.sys.Process.exit(code)
         std.tasks.Task.join_ok(move a)
@@ -105,17 +105,29 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
         std.tasks.Task.join_ok(move d)
         std.tasks.Task.join_ok(move e)
         std.tasks.Task.join_ok(move f)
+        std.tasks.Task.join_ok(move g)
         code
     }
 }
 
+/// Told to stop, it takes Soloist with it, or the music would play on with nothing to stop it.
+priv fn heed(l: strum.live.Live) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
+    try {
+        let told = stops()?
+        defer told.close() ?? ()
+        if std.sys.Signals.wait(told, .None)? is .None { return }
+    } catch { std.sys.IoError { .. } => return }
+    l.silence()
+    std.sys.Process.exit(0u8)
+}
+priv fn stops() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } { std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int, std.sys.Signal.Hup])? }
+
 priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, std.sys.Fs, ui.WindowHost } {
     let r = ui.app.Runner.open<Win, strum.Msg>()
     defer r.close()
-    let due: Vec<Due> = []
-    let count = 0u64
+    let due = strum.live.Dues.new()
     loop {
-        carry(l, mut s, mut due, mut count)
+        l.carry_out(mut s, mut due)
         s.now_ns = r.now_ns()
         let more = r.next(mut s,
             { s, mut sh =>
@@ -129,7 +141,7 @@ priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, 
             { _id, s, mut v => strum.draw(s, mut v) },
             { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) })
         if !more { break }
-        news(l, mut s, mut due)
+        l.bring_back(mut s, mut due)
         if s.pictures.len() > 0 && r.is_open(.Main) {
             let _ = r.with_window(.Main) { mut w => hang(mut s, mut w) }
             r.invalidate(.Main)
@@ -137,60 +149,4 @@ priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, 
         if s.inbox.len() > 0 || s.heard.len() > 0 { r.send(mut s, .Main, .Wake) { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) }; r.invalidate(.Main) }
     }
     if r.has_open_error(.Main) { 2 } else { 0 }
-}
-
-/// Takes the screen's wishes to the threads behind it.
-priv fn carry(l: strum.live.Live, mut s: strum.State, mut due: Vec<Due>, mut count: u64) needs { std.sys.Net, std.sys.Fs } {
-    let orders = std.mem.take(mut s.orders)
-    for o in orders {
-        match o {
-            .Play { uri, ms, next, paused } => l.play(uri, ms, next, !paused)
-            .Pause(on) => l.pause(on)
-            .Follow(next) => l.follow(next)
-            .Loud(v) => l.loud(v)
-            .Stop => l.stop()
-            .SignIn(client) => l.begin(client)
-            .Cancel => l.give_up()
-            .SignOut => l.sign_out("")
-        }
-    }
-    let asks = std.mem.take(mut s.asks)
-    for a in asks {
-        count += 1
-        let method = match a.call.method { .Get => "GET", .Put => "PUT", .Post => "POST", .Delete => "DELETE" }
-        let (url, px) = if a.want is .Cover(art, px) { (art.clone(), px) } else { ("${strum.wire.API}${a.call.path}", 0u64) }
-        l.ask(strum.live.Job { no: count, method, url, body: a.call.body.clone(), token: px == 0, px })
-        due.push(Due { no: count, want: a.want.clone() })
-    }
-}
-
-/// Brings back what they have to say.
-priv fn news(l: strum.live.Live, mut s: strum.State, mut due: Vec<Due>) needs { std.sys.Net } {
-    let (events, done) = l.news()
-    for e in events {
-        s.heard.push(match e {
-            .At { uri, ms, .. } => strum.Heard.At { uri: uri.clone(), ms }
-            .Turned { uri } => .Turned(uri.clone())
-            .Over => .Over
-            .Bad { uri, why } => .Bad { uri: uri.clone(), why: why.clone() }
-            .Trouble(why) => .Trouble(why.clone())
-            .Allow => .Allow
-            .Browser(url) => .Browser(url.clone())
-            .Failed(why) => .Failed(why.clone())
-            .SignedIn => .SignedIn
-            .SignedOut(why) => .SignedOut(why.clone())
-        })
-    }
-    for d in done {
-        let at = 0u64
-        while at < due.len() && due[at].no != d.no { at += 1 }
-        if at >= due.len() { continue }
-        let want = due[at].want.clone()
-        let _ = due.swap_remove(at) ?? Due { no: 0, want: .Nothing }
-        if want is .Cover(art, px) {
-            if d.side > 0 { s.pictures.push(strum.Picture { art: art.clone(), px, side: d.side, rgba: d.body.clone() }) }
-            // Not reached: worth asking again when it's next wanted.
-            else if d.status == 0 { s.sought.remove(strum.cover_key(art, px)) }
-        } else { s.inbox.push(strum.Reply { want, status: d.status, body: std.text.from_utf8_lossy(d.body) }) }
-    }
 }
