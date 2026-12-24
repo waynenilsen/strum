@@ -128,7 +128,7 @@ priv fn Ap.ping(mut a: Ap, now: u64) {
     a.say(4u8, strum.play.be32((now / 1000).to_u32()))
 }
 /// Keeps the connection alive, as Spotify does every two minutes.
-pub fn Ap.tick(mut a: Ap, now: u64) { if a.stage == .Open && now - a.pinged >= 120000 { a.ping(now) } }
+pub fn Ap.tick(mut a: Ap, now: u64) { if a.stage == .Open && !a.user.is_empty() && now - a.pinged >= 120000 { a.ping(now) } }
 
 priv fn Ap.key(mut a: Ap, mut s: Sim, body: [u8]) {
     if body.len != 42 { a.stage = .Over; return }
