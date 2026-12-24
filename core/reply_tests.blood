@@ -63,3 +63,29 @@ test "an album's songs take its cover, and a closed playlist says so" {
     land_on(mut s, .Page("u", 0), 403, "")
     if s.page is .Some(p) { assert !p.note.is_empty() }
 }
+
+test "a search that couldn't be made says so, and is made again on asking" {
+    let s = State { query_no: 4, query: "tea" }
+    land_on(mut s, .Search(4), 0, "")
+    assert s.search_cut && s.toast.is_empty()
+    s.asks = []
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Retry, mut cmds)
+    assert !s.search_cut && !s.searched && s.asks.len() == 1
+    land_on(mut s, .Search(4), 200, r#"{"tracks":{"items":[]}}"#)
+    assert s.searched && !s.search_cut
+}
+
+test "a library that couldn't be fetched says why, and asking again fetches it" {
+    let s = State { gate: .Open }
+    land_on(mut s, .Saved(0), 0, "")
+    assert s.cut == "Can’t reach Spotify" && !s.known
+    s.asks = []
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Retry, mut cmds)
+    assert s.cut.is_empty() && s.asks.len() >= 5
+    land_on(mut s, .Saved(0), 403, "User not registered in the Developer Dashboard")
+    assert s.cut.contains("doesn’t list this account")
+    land_on(mut s, .Saved(0), 200, r#"{"items":[]}"#)
+    assert s.known && s.saved.is_empty()
+}

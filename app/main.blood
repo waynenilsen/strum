@@ -123,7 +123,7 @@ priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, 
                 sh.fd(l.fd(), .Wake)
                 if s.playing && !s.waiting { sh.every("second", std.time.millis(1000), .Second) }
                 // Networks come and go: keep trying without being asked.
-                if !s.cut.is_empty() { sh.every("retry", std.time.millis(15000), .Retry) }
+                if !s.cut.is_empty() || s.search_cut { sh.every("retry", std.time.millis(15000), .Retry) }
                 if !s.here && s.gate is .Open { sh.every("poll", std.time.millis(5000), .Poll) }
             },
             { _id, s, mut v => strum.draw(s, mut v) },

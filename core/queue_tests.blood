@@ -134,3 +134,50 @@ test "signing in asks for a whole Client ID, and a failure goes back to it" {
     heard(mut s, .SignedOut("bye"))
     assert s.gate == Gate.Start && s.gate_note == "bye" && s.song is .None
 }
+
+test "news that comes too late changes nothing" {
+    let s = five()
+    tap(mut s, .Play(.Top, 4))
+    heard(mut s, .At { uri: "t4", ms: 9000 })
+    heard(mut s, .Over)
+    heard(mut s, .At { uri: "t4", ms: 9900 })
+    assert s.position() == 0 && !s.playing
+    // Nor does news of a song already left.
+    tap(mut s, .Play(.Top, 0))
+    heard(mut s, .At { uri: "t4", ms: 9900 })
+    assert s.position() == 0
+}
+
+test "when the connection goes it stops where it was, and goes on from there" {
+    let s = five()
+    tap(mut s, .Play(.Top, 1))
+    heard(mut s, .At { uri: "t1", ms: 2000 })
+    s.now_ns = 3_000_000_000
+    heard(mut s, .Trouble("Can’t reach Spotify"))
+    assert !s.playing && s.position() == 4000 && s.toast == "Can’t reach Spotify"
+    tap(mut s, .Toggle)
+    assert order(s) == "play t1 4000 t2 false"
+}
+
+test "the playback sign-in is asked for, and the song starts once it's made" {
+    let s = five()
+    tap(mut s, .Play(.Top, 1))
+    heard(mut s, .Allow)
+    assert s.gate is .Playback && !s.playing
+    tap(mut s, .SignIn)
+    // No Client ID: this one is for playback alone.
+    assert order(s) == "signin "
+    heard(mut s, .Browser("http://x"))
+    heard(mut s, .SignedIn)
+    assert s.gate is .Open && s.playing && order(s) == "play t1 0 t2 false"
+}
+
+test "being signed out clears the screen but not the Client ID or the volume" {
+    let s = five()
+    s.client = "abc"
+    s.volume = 0.3
+    tap(mut s, .Play(.Top, 1))
+    heard(mut s, .SignedOut("Sign in again."))
+    assert s.gate is .Start && s.song is .None && s.top.is_empty() && s.queue.is_empty()
+    assert s.client == "abc" && s.volume == 0.3 && s.gate_note == "Sign in again."
+}

@@ -1,0 +1,22 @@
+/// Covers, drawn by the simulator's encoder and read back.
+namespace strum.live
+
+test "a cover comes out the size it went in, with no holes" {
+    let p = picture(strum.sim.cover("someone", 64))?
+    assert p.w == 64 && p.h == 64 && p.rgba.len() == 64 * 64 * 4
+    for i in 0..4096u64 { if p.rgba[i * 4 + 3] != 255u8 { assert false } }
+    let q = square(p, 16)
+    assert q.w == 16 && q.h == 16 && q.rgba.len() == 1024
+    assert square(p, 100).w == 64
+}
+test "a damaged cover is refused or drawn, never worse" (seed: u64) {
+    let good = strum.sim.cover("someone", 64)
+    let r = std.rand.seeded(seed)
+    for _ in 0..30 {
+        let b = good.clone()
+        for _ in 0..4 { b[r.next() % b.len()] = (r.next() & 255).to_u8() }
+        b.truncate(b.len() - r.next() % 200)
+        let n = try { picture(b)?.rgba.len() } catch { BadPicture { .. } => 0 }
+        assert n < 100_000_000
+    }
+}

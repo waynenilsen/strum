@@ -194,8 +194,13 @@ priv fn search(mut v: ui.View<Msg>, s: State, w: f32) {
     }
     if s.query.trim().is_empty() {
         note(mut v, "hint", "Find something to play", "Type a song, an artist or an album.")
-    } else if s.found.is_empty() && s.found_cards.is_empty() {
-        note(mut v, "none", "Nothing yet for “${s.query.trim()}”", "Check the spelling, or try fewer words.")
+    } else if s.search_cut {
+        v.col("cut", ui.Box { gap: 14.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+            prose(mut v, "t", "Can’t reach Spotify", 16.0, rgb(INK))
+            pill(mut v, "again", "Try again", false, .Retry)
+        }
+    } else if s.searched && s.found.is_empty() && s.found_cards.is_empty() {
+        note(mut v, "none", "Nothing for “${s.query.trim()}”", "Check the spelling, or try fewer words.")
     }
     songs(mut v, s, "found", .Found)
     if s.found_cards.len() > 0 { heading(mut v, "h", "Albums and playlists"); shelf(mut v, s, "cards", .FoundCards, w) }

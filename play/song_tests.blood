@@ -1,0 +1,56 @@
+/// Decoding, on twenty seconds of a rising tone (live/fixtures/sweep.ogg, made for these tests).
+namespace strum.play
+
+priv fn tone() -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("live/fixtures/sweep.ogg") ?? Vec.new<u8>() }
+priv fn all_of(b: Vec<u8>, step: u64) -> Vec<f32> fails { BadAudio } {
+    let s = Song.new()
+    let out: Vec<f32> = []
+    let at = 0u64
+    while at < b.len() {
+        let to = std.num.min(at + step, b.len())
+        s.feed(b[at..to])
+        at = to
+        while s.step(mut out)? {}
+    }
+    out
+}
+
+test "a file decodes to its exact length, however it is cut up" {
+    provide { std.sys.SystemFs } {
+        let b = tone()
+        let whole = all_of(b, b.len())?
+        assert whole.len() == 20 * 22050
+        let bits = all_of(b, 997)?
+        assert bits.len() == whole.len()
+        let differ = 0u64
+        for i in 0..whole.len() { if whole[i] != bits[i] { differ += 1 } }
+        assert differ == 0
+        let peak = 0.0f32
+        for v in whole { if v > peak { peak = v } }
+        assert peak > 0.45f32 && peak < 0.6f32
+    }
+}
+test "headers are recognised once they're all there" {
+    provide { std.sys.SystemFs } {
+        let b = tone()
+        assert !has_packets(b[0..100], 3) && has_packets(b[0..b.len()], 3)
+        assert !has_packets([1u8, 2u8, 3u8], 1)
+    }
+}
+test "a page is found from anywhere in the file, and not in noise" {
+    provide { std.sys.SystemFs } {
+        let b = tone()
+        let .Some((skip, at)) = find_page(b[90000..b.len()]) else { assert false; return }
+        assert b[90000 + skip] == 'O' && at > 0 && at < 20 * 22050
+        assert find_page(b[1..20]) is .None
+    }
+}
+test "damage makes no crash" (seed: u64) {
+    provide { std.sys.SystemFs } {
+        let b = tone()[0..60000].to_vec()
+        let r = std.rand.seeded(seed)
+        for _ in 0..40 { b[r.next() % b.len()] = (r.next() & 255).to_u8() }
+        let out = try { all_of(b, 4096)? } catch { BadAudio { .. } => Vec.new<f32>() }
+        assert out.len() <= 30 * 22050 * 2
+    }
+}

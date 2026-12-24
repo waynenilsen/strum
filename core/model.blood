@@ -183,6 +183,9 @@ pub struct State {
     pub more_saved: bool = false
     /// The library has arrived, so an empty list means there's nothing in it.
     pub known: bool = false
+    /// The search for what's typed is over, and whether it failed.
+    pub searched: bool = false
+    pub search_cut: bool = false
     /// Why the library couldn't be fetched, until it can.
     pub cut: str = ""
     pub queue: Vec<Song> = []

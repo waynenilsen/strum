@@ -305,7 +305,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.page = .Some(next)
             } else { s.more_saved = false; ask(mut s, .Saved(s.saved.len()), strum.wire.saved_tracks(s.saved.len())) }
         }
-        .Retry => { s.cut = ""; s.load() }
+        .Retry => {
+            if !s.cut.is_empty() { s.cut = ""; s.load() }
+            if s.search_cut { look(mut s) }
+        }
         .Client(t) => { s.client = move t; s.gate_note = "" }
         .SignIn => {
             let id = s.client.trim().clone()
@@ -434,6 +437,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Query(q) => {
             s.query = move q
             s.query_no += 1
+            s.search_cut = false
+            s.searched = s.demo
             if s.demo { demo_search(mut s) } else if s.query.trim().is_empty() { s.found = []; s.found_cards = [] } else { cmds.after(std.time.millis(300), .Settle(1_000_000_000 + s.query_no)) }
         }
         .Clear => { s.query = ""; s.query_no += 1; s.found = []; s.found_cards = [] }
@@ -454,7 +459,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Settle(no) => {
             if no > 1_000_000_000 {
                 if no - 1_000_000_000 == s.query_no && !s.query.trim().is_empty() {
-                    ask(mut s, .Search(s.query_no), strum.wire.search(s.query.trim()))
+                    look(mut s)
                 }
             } else if no == s.settle_no {
                 s.settling = false
@@ -465,6 +470,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SignOut => s.orders.push(.SignOut)
         .Quit => cmds.quit()
     }
+}
+
+priv fn look(mut s: State) {
+    s.searched = false
+    s.search_cut = false
+    ask(mut s, .Search(s.query_no), strum.wire.search(s.query.trim()))
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
