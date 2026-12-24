@@ -13,6 +13,12 @@ What you play is remembered in Blood's own SQLite.
 > starting, and waiting to be picked. It needs Premium. Soloist is closed source and Spotify's to hand out, so it isn't in
 > this repository or in what Strum builds.
 
+<p align="center">
+  <img src="docs/screenshots/listen.png" width="260" alt="The Listen front page showing half-finished podcasts, new episodes, I have half an hour, Go on with Never played, and the mini-player bar">
+  <img src="docs/screenshots/now-playing.png" width="260" alt="The Now Playing screen with album artwork, track info, progress scrubber, playback controls, sleep timer, and This device picker">
+  <img src="docs/screenshots/library.png" width="260" alt="The Library screen with Music, Podcasts, and Books filter tabs, Most used, Recent, and A–Z sort pills, and a two-column playlists grid">
+</p>
+
 ## Building and installing
 
 Needs Blood 0.0.21, wgpu-native v29, FreeType, HarfBuzz, Fontconfig, Wayland, XCB and xkbcommon.
@@ -76,6 +82,10 @@ Spotify shares places from other devices.
 
 `strum --car` opens a second window with large buttons and a few things to play, by one tap each. Strum stays one program:
 started again, it hands the request to the one that's running.
+
+<p align="center">
+  <img src="docs/screenshots/car.png" width="640" alt="The strum --car landscape car screen with large touch playback controls and one-tap cards">
+</p>
 
 | Command | |
 | --- | --- |
