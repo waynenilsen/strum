@@ -1,0 +1,94 @@
+/// The screen's web requests, through every kind of weather.
+namespace strum.live
+
+priv fn me() -> Job { Job { no: 9, method: "GET", url: "https://api.spotify.com/v1/me" } }
+priv fn text(d: Done) -> str { std.text.from_utf8_lossy(d.body) }
+
+test "a request carries the account's token" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        let d = r.l.carry(me())
+        assert d.no == 9 && d.status == 200 && text(d).contains("\"id\":\"demo\"")
+    }
+}
+test "without an account nothing is sent" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(Session {})?
+        defer r.close()
+        assert r.l.carry(me()).status == 401
+        assert asked(w, "") == 0
+    }
+}
+test "a token turned down is replaced once" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        on(w) { mut w => w.sim.db.put("access", "access-0", "-") }
+        assert r.l.carry(me()).status == 200
+        assert asked(w, "/v1/me") == 2 && asked(w, "/api/token") == 1
+    }
+}
+test "it waits when told to, and tries again after an error" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        fault(w, "rate-limit")
+        let before = wall_ms()
+        assert r.l.carry(me()).status == 200
+        assert wall_ms() - before >= 1000
+        fault(w, "server-error", 2)
+        assert r.l.carry(me()).status == 200
+        fault(w, "server-error", 3)
+        assert r.l.carry(me()).status >= 500
+    }
+}
+test "offline it gives up soon" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        on(w) { mut w => w.offline = true }
+        let before = wall_ms()
+        assert r.l.carry(me()).status == 0
+        assert asked(w, "/v1/me") == 3 && wall_ms() - before < 5000
+    }
+}
+test "a change is never sent twice after an error" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        fault(w, "server-error")
+        let d = r.l.carry(Job { no: 1, method: "POST", url: "https://api.spotify.com/v1/me/player/next" })
+        assert d.status >= 500 && asked(w, "POST api.spotify.com/v1/me/player/next") == 1
+    }
+}
+test "a cover arrives as a picture, a broken one as nothing" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(Session {})?
+        defer r.close()
+        let art = "https://i.scdn.co/image/300-${strum.sim.id_for("album Jazz Sampler")}"
+        r.l.ask(Job { no: 1, method: "GET", url: art, token: false, px: 112 })
+        r.l.ask(Job { no: 2, method: "GET", url: "https://api.spotify.com/v1/nowhere", token: false, px: 112 })
+        r.l.quit()
+        r.l.work()
+        let (_, done) = r.l.news()
+        assert done.len() == 2
+        assert done[0].status == 200 && done[0].side <= 150 && done[0].body.len() == done[0].side * done[0].side * 4
+        assert done[1].status != 200 && done[1].side == 0
+        assert (try { picture([255u8, 216u8, 255u8, 0u8])?.w } catch { BadPicture { .. } => 0 }) == 0
+    }
+}

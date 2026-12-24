@@ -16,11 +16,11 @@ priv enum LoadError {
 }
 
 /// A connection to an access point, signed in.
-priv struct Wire { fd: std.os.Fd, link: strum.play.Link }
+struct Wire { fd: std.os.Fd, link: strum.play.Link }
 
 @derive(std.Json) priv struct Points { accesspoint: Vec<str>, spclient: Vec<str> }
 
-priv struct Loader {
+struct Loader {
     country: str = ""
     kind: str = ""
     asks: u32 = 0u32
@@ -33,7 +33,7 @@ priv struct Loader {
 }
 
 /// A track being fetched.
-priv struct Fetch {
+struct Fetch {
     no: u64
     uri: str
     cut: strum.play.Cut
@@ -90,7 +90,7 @@ priv fn Wire.talk(mut w: Wire, ms: u64) -> Vec<strum.play.News> needs { std.sys.
     } catch { std.sys.IoError { .. } => fail LoadError.Gone, LoadError.Gone => fail LoadError.Gone, LoadError.NotAllowed => fail LoadError.NotAllowed, LoadError.Unplayable { why } => fail LoadError.Unplayable { why } }
 }
 
-priv fn hang_up(mut wires: Vec<Wire>) needs { std.sys.Net } {
+fn hang_up(mut wires: Vec<Wire>) needs { std.sys.Net } {
     while wires.len() > 0 {
         try {
             let Wire { fd, .. } = wires.swap_remove(0)?
@@ -357,7 +357,7 @@ priv fn Live.pull(l: Live, mut o: Loader, mut f: Fetch, from_ms: u64) needs { ht
 priv struct Look { no: u64, uri: str, from: u64, held: u64, whole: bool, next: str, after: u64, after_held: u64, after_whole: bool, on: bool }
 
 /// What the loading thread keeps from one step to the next.
-priv struct Feeder { o: Loader = Loader {}, now: Option<Fetch> = .None, soon: Option<Fetch> = .None }
+struct Feeder { o: Loader = Loader {}, now: Option<Fetch> = .None, soon: Option<Fetch> = .None }
 
 /// Runs until told to quit.
 pub fn Live.loading(l: Live) needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } {

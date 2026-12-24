@@ -100,3 +100,9 @@ pub fn seed(mut db: Db, music: str) needs { std.sys.Fs } fails { std.sys.IoError
     let kitchen = id_for("device kitchen")
     db.put("device", kitchen, std.json.encode(Device { id: kitchen.clone(), user: "demo", name: "Kitchen Speaker", kind: "Speaker", volume: 60 }))
 }
+/// The files `seed` looks for in the music directory.
+pub fn recordings() -> Vec<str> {
+    let all: Vec<str> = []
+    for i in 0..8 { all.push("${PIECES[i].file}.ogg"); all.push("${PIECES[i].file}.hq.ogg") }
+    all
+}

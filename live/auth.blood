@@ -209,7 +209,7 @@ pub fn session_path() -> str needs { std.sys.Env } {
 }
 priv fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
     let parts = path.split("/")
-    let dir = path[0..path.len() - parts[parts.len() - 1].len() - 1]
+    let dir = path[0..path.len() - parts[parts.len() - 1].len() - 1].clone()
     std.sys.Fs.make_dir_all(dir)?
     let f = std.sys.AtomicFile.create(path, 0o600u32)?
     let wrote = try { f.write_all(std.json.encode(s))?; true } catch { std.sys.IoError { .. } => false }

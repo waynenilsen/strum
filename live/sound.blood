@@ -28,9 +28,9 @@ priv fn Live.cookie(l: Live) -> Vec<u8> needs { std.sys.Fs } {
 }
 
 /// An open line to the sound server.
-priv struct Out { fd: std.os.Fd, pulse: strum.play.Pulse }
+struct Out { fd: std.os.Fd, pulse: strum.play.Pulse }
 
-priv struct Mix {
+struct Mix {
     no: u64 = 0
     uri: str = ""
     song: strum.play.Song = strum.play.Song.new()
@@ -105,7 +105,7 @@ priv fn Live.open_out(l: Live) -> Out needs { std.sys.Unix, std.sys.Fs } fails {
     let fd = std.sys.Unix.connect(l.speaker)?
     Out { fd: move fd, pulse: strum.play.Pulse.new(key) }
 }
-priv fn shut(mut outs: Vec<Out>) needs { std.sys.Net } {
+fn shut(mut outs: Vec<Out>) needs { std.sys.Net } {
     while outs.len() > 0 {
         try {
             let Out { fd, .. } = outs.swap_remove(0)?
@@ -124,7 +124,7 @@ const NO_SOUND: str = "No sound: PipeWire or PulseAudio isn’t running"
 priv struct View { no: u64, uri: str, from: u64, playing: bool, volume: f32, whole: bool, piece: Option<Piece> }
 
 /// What the sound thread keeps from one step to the next.
-priv struct Player {
+struct Player {
     m: Mix = Mix {}
     /// The decoder has run out of file.
     hungry: bool = false
@@ -274,6 +274,7 @@ priv fn Live.turn(l: Live, mut m: Mix, mut outs: Vec<Out>) needs { std.sys.Net }
     } else if over {
         m.no = 0
         m.ended = true
+        m.told = false
         if outs.len() > 0 { if outs[0].pulse.live { outs[0].pulse.trigger() } }
         if !bad { l.tell(.Over) }
     }

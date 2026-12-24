@@ -1,0 +1,114 @@
+/// Signing in and staying signed in, against the simulated Spotify in memory.
+namespace strum.live
+
+/// Plays the browser: signs in as the demo user at `a`, and gives back where Spotify sends it.
+priv fn agree(w: view std.sync.Shared<std.sync.Mutex<World>>, a: Attempt, choice: str) -> str {
+    let query = a.url.split("?")[1].clone()
+    let q = strum.sim.Req {
+        method: "POST", host: "accounts.spotify.com", path: "/login", query: ""
+        headers: [("content-type", "application/x-www-form-urlencoded")]
+        body: strum.sim.bytes_of("q=${strum.play.enc(query)}&user=demo&password=demo&do=${choice}")
+    }
+    let r = on<strum.sim.Res>(w) { mut w => w.sim.answer(q) }
+    assert r.status == 302
+    let (_, to) = r.headers[0].clone()
+    to.replace("http://127.0.0.1:8898", "")
+}
+
+test "signing in through the browser" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(Session { device: "d00d" })?
+        defer r.close()
+        on(w) { mut w => w.sim.now = START.to_u64() }
+        let a = r.l.attempt(strum.sim.APP, SCOPES)?
+        let to = agree(w, a, "agree")
+        // Other pages and other programs come knocking first.
+        on(w) { mut w =>
+            w.visits.push("GET /favicon.ico HTTP/1.1\r\n\r\n")
+            w.visits.push("GET /login?code=stolen&state=guess HTTP/1.1\r\n\r\n")
+            w.visits.push("GET ${to} HTTP/1.1\r\nHost: 127.0.0.1:8898\r\n\r\n")
+        }
+        let code = r.l.wait_for_browser(a, 60, 0)?
+        on(w) { mut w =>
+            assert w.told.len() == 3
+            assert w.told[0].starts_with("HTTP/1.1 404")
+            assert w.told[1].starts_with("HTTP/1.1 404")
+            assert w.told[2].contains("You’re signed in")
+        }
+        r.l.sign_in(r.l.finish(a, code, "d00d")?)?
+        assert r.l.access("")?.len() > 0
+        // It's still there after a restart.
+        let kept = read(HOME)
+        assert kept.on() && kept.device == "d00d" && kept.client == strum.sim.APP
+    }
+}
+test "declining, giving up and taking too long" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(Session {})?
+        defer r.close()
+        on(w) { mut w => w.sim.now = START.to_u64() }
+        let a = r.l.attempt(strum.sim.APP, SCOPES)?
+        let to = agree(w, a, "cancel")
+        on(w) { mut w => w.visits.push("GET ${to} HTTP/1.1\r\n\r\n") }
+        assert (try { r.l.wait_for_browser(a, 60, 0)? } catch { AuthError.Refused { why } => why.clone(), _ => "?" }) == "You chose not to connect Strum."
+        let before = wall_ms()
+        assert (try { r.l.wait_for_browser(a, 60, 0)? } catch { AuthError.Refused { why } => why.clone(), _ => "?" }).contains("too long")
+        assert wall_ms() - before == 60000
+        r.l.give_up()
+        assert (try { r.l.wait_for_browser(a, 60, 0)? } catch { AuthError.Refused { why } => why.clone(), _ => "?" }) == ""
+    }
+}
+test "a code from another attempt is no use" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(Session {})?
+        defer r.close()
+        let a = r.l.attempt(strum.sim.APP, SCOPES)?
+        assert a.landing("GET /login?error=access_denied HTTP/1.1") is .Other
+        assert a.landing("POST /login?code=x&state=y HTTP/1.1") is .Other
+        assert a.landing("nonsense") is .Other
+        assert (try { r.l.finish(a, "made-up", "d")?.client } catch { AuthError.Refused { why } => why.clone(), AuthError.Later => "later" }).starts_with("Spotify refused")
+        fault(w, "token-error")
+        assert (try { r.l.finish(a, "made-up", "d")?.client } catch { AuthError.Refused { why } => why.clone(), AuthError.Later => "later" }) == "later"
+    }
+}
+test "an access token is renewed before it runs out, and the new refresh token kept" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        assert r.l.access("")? == "access-0"
+        assert asked(w, "/api/token") == 0
+        std.sys.Clock.Test.advance(std.time.millis(3550000))
+        let next = r.l.access("")?
+        assert next != "access-0" && r.l.access("")? == next
+        assert asked(w, "/api/token") == 1
+        assert read(HOME).refresh != "refresh-0"
+        // Turned down early: renewed at once.
+        assert r.l.access(next)? != next
+        assert asked(w, "/api/token") == 2
+    }
+}
+test "trouble while renewing keeps the account, a refusal doesn't" {
+    let w = provide { std.sys.SystemFs } { new_world() }
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        fault(w, "token-error")
+        assert (try { r.l.access("access-0")? } catch { AuthError.Later => "later", AuthError.Refused { .. } => "refused" }) == "later"
+        on(w) { mut w => w.offline = true }
+        assert (try { r.l.access("access-0")? } catch { AuthError.Later => "later", AuthError.Refused { .. } => "refused" }) == "later"
+        on(w) { mut w => w.offline = false; w.sim.db.put("refresh", "refresh-0", "-") }
+        assert (try { r.l.access("access-0")? } catch { AuthError.Later => "later", AuthError.Refused { .. } => "refused" }) == "refused"
+        r.run(w, 0)
+        assert r.story() == "signed out"
+        assert !read(HOME).on() && read(HOME).device == "d00d"
+    }
+}
