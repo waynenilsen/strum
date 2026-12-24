@@ -1,0 +1,61 @@
+/// What Spotify's sign-in refuses. Strum's own side of the flow is checked by `tests/run.sh`.
+namespace strum.sim
+
+const CHECK: str = "a-verifier-that-is-long-enough-to-be-allowed-here"
+priv fn ask(mut s: Sim, move method: str, move path: str, move query: str, body: str) -> Res {
+    s.answer(Req { method, host: "accounts.spotify.com", path, query, headers: [("content-type", "application/x-www-form-urlencoded")], body: bytes_of(body) })
+}
+priv fn ready() -> Sim {
+    let s = Sim { db: Db.new(), now: 1700000000000, seed: [1u8], base: "http://127.0.0.1:1", ap: "x" }
+    s.db.put("user", "ann", std.json.encode(User { id: "ann", name: "Ann", password: "p&=", premium: true, country: "SE" }))
+    s.db.put("app", APP, std.json.encode(App { id: APP.clone(), name: "T", redirects: ["http://127.0.0.1:8898/login"], users: ["ann"] }))
+    s
+}
+priv fn query(client: str, back: str, scope: str) -> str {
+    let c = std.enc.base64_str(std.crypto.sha256(CHECK), .UrlNoPad)
+    "client_id=${client}&response_type=code&redirect_uri=${strum.play.enc(back)}&scope=${strum.play.enc(scope)}&state=xyz&code_challenge=${c}&code_challenge_method=S256"
+}
+const BACK: str = "http://127.0.0.1:8898/login"
+priv fn code(mut s: Sim) -> str {
+    let r = ask(mut s, "POST", "/login", "", "q=${strum.play.enc(query(APP, BACK, "streaming"))}&user=ann&password=p%26%3D&do=agree")
+    assert r.status == 302
+    let (_, to) = r.headers[0]
+    form(to.split("?")[1], "code")
+}
+priv fn trade(mut s: Sim, code: str, verifier: str, back: str) -> Res {
+    ask(mut s, "POST", "/api/token", "", "grant_type=authorization_code&code=${code}&redirect_uri=${strum.play.enc(back)}&client_id=${APP}&code_verifier=${verifier}")
+}
+priv fn text(r: Res) -> str { std.text.from_utf8_lossy(r.body) }
+
+test "the consent page refuses a wrong app, redirect or scope" {
+    let s = ready()
+    assert ask(mut s, "GET", "/authorize", query(APP, BACK, "streaming"), "").status == 200
+    assert text(ask(mut s, "GET", "/authorize", query("nope", BACK, "streaming"), "")).contains("Invalid client")
+    assert text(ask(mut s, "GET", "/authorize", query(APP, "http://127.0.0.1:8898/other", "streaming"), "")).contains("Invalid redirect")
+    assert text(ask(mut s, "GET", "/authorize", query(APP, "http://localhost:8898/login", "streaming"), "")).contains("Insecure")
+    assert text(ask(mut s, "GET", "/authorize", query(APP, BACK, "everything"), "")).contains("Invalid scope")
+}
+test "a code works once, with its own verifier and redirect, for ten minutes" {
+    let s = ready()
+    let a = code(mut s)
+    assert trade(mut s, a, CHECK, BACK).status == 200
+    assert text(trade(mut s, a, CHECK, BACK)).contains("Invalid authorization code")
+    let b = code(mut s)
+    assert text(trade(mut s, b, "another-verifier-that-is-long-enough-to-be-allowed", BACK)).contains("verifier was incorrect")
+    // A wrong guess uses the code up.
+    assert trade(mut s, b, CHECK, BACK).status == 400
+    let c = code(mut s)
+    assert trade(mut s, c, CHECK, "http://127.0.0.1:9/login").status == 400
+    let d = code(mut s)
+    s.now += 11 * 60000
+    assert text(trade(mut s, d, CHECK, BACK)).contains("expired")
+}
+test "a refresh token works once and is replaced" {
+    let s = ready()
+    let a = code(mut s)
+    let first = text(trade(mut s, a, CHECK, BACK)).split("\"refresh_token\":\"")[1].split("\"")[0].clone()
+    let again = "grant_type=refresh_token&client_id=${APP}&refresh_token=${first}"
+    let r = ask(mut s, "POST", "/api/token", "", again)
+    assert r.status == 200 && !text(r).contains(first)
+    assert text(ask(mut s, "POST", "/api/token", "", again)).contains("revoked")
+}

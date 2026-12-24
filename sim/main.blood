@@ -16,10 +16,13 @@ const HELP: str = "strum-sim: a stand-in Spotify for testing Strum
   revoke [USER]              refresh tokens too: they have to sign in again
   play USER URI | pause USER | now USER
                              what the listener's other speaker is doing
+  browse URL USER PASSWORD agree|cancel
+                             sign in the way a person with a browser would
   stop                       shut the server down
   fault NAME [TIMES]         make something go wrong, or NAME 0 to stop:
       rate-limit server-error garbage slow token-error login5-refused puzzle
       spclient-error cdn-error cdn-cut ap-refused ap-drop key-refused
+      own-app-refused (only a separate playback sign-in may play)
 
 Every command takes --db FILE (default strum-sim.db) and works while the server runs.
 "
@@ -97,6 +100,11 @@ priv fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         std.sys.Fs.write(path, [])?
         catch_up(mut db, path, mut seen)?
         say("${db.tracks.all().len()} tracks in ${path}; sign in as demo / demo, app ${APP}")
+        return 0
+    }
+    if args[0] == "browse" {
+        if args.len() < 5 { say(HELP); return 2 }
+        say(browse(args[1], args[2], args[3], args[4])?)
         return 0
     }
     if !std.sys.Fs.exists(path)? { std.sys.Stdio.eprintln("strum-sim: no ${path}; run seed first"); return 1 }

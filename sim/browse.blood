@@ -1,0 +1,47 @@
+/// Plays the part of the person and their browser in a sign-in: opens the address, fills in the form,
+/// and follows Spotify's redirect back to Strum.
+namespace strum.sim
+
+priv struct Page { status: u64, to: str, body: str }
+
+priv fn fetch(method: str, url: str, body: str) -> Page needs { std.os.Libc } fails { std.os.Errno } {
+    let rest = url.replace("http://", "")
+    let host = rest.split("/")[0]
+    let port = std.num.parse_u64(host.split(":")[1]) ?? 80
+    let fd = std.os.tcp_connect(0x7f000001u32, port.to_u16(), .None)?
+    defer std.os.close(move fd) ?? ()
+    let extra = if body.is_empty() { "" } else { "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.len()}\r\n" }
+    std.os.send_all(fd, "${method} ${rest[host.len()..rest.len()]} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n${extra}\r\n${body}")?
+    let all = std.bytes.Bytes.new()
+    let buf: [u8; 4096] = [0u8; 4096]
+    let want = 1u64 << 40
+    while all.len() < want {
+        let n = std.os.recv(fd, mut buf)?
+        if n == 0 { break }
+        all.push_bytes(buf[0..n])
+        let parts = std.text.from_utf8_lossy(all.view_of()).split("\r\n\r\n")
+        if parts.len() > 1 { want = parts[0].len() + 4 + (std.num.parse_u64(between(parts[0], "Content-Length: ", "\r")) ?? 0) }
+    }
+    let text = std.text.from_utf8_lossy(all.view_of())
+    let head = text.split("\r\n\r\n")[0]
+    let words = head.split(" ")
+    Page { status: if words.len() > 1 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }, to: between(head, "Location: ", "\r"), body: text[std.num.min(head.len() + 4, text.len())..text.len()].clone() }
+}
+priv fn between(s: str, a: str, b: str) -> str {
+    let p = s.split(a)
+    if p.len() < 2 { return "" }
+    p[1].split(b)[0].clone()
+}
+
+/// Says how it ended: `back: ...` with what Strum's page said, or where it stopped.
+priv fn browse(url: str, user: str, password: str, choice: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let page = fetch("GET", url, "")?
+    if page.status != 200 { return "stopped at the consent page: ${page.body}" }
+    let q = between(page.body, "name=q value=\"", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&quot;", "\"")
+    let form = "q=${strum.play.enc(q)}&user=${strum.play.enc(user)}&password=${strum.play.enc(password)}&do=${choice}"
+    let next = fetch("POST", between(page.body, "action=\"", "\""), form)?
+    if next.status != 302 { return "stopped at the form: ${between(next.body, "id=note>", "<")}" }
+    let back = fetch("GET", next.to, "")?
+    let words = back.body.split(">")
+    "back: ${words[words.len() - 1]}"
+}

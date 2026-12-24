@@ -101,7 +101,10 @@ priv fn Ap.login(mut a: Ap, mut s: Sim, body: [u8]) fails { strum.play.BadMessag
     let user = ""
     if kind == 3 {
         if s.db.accesses.get(secret) is .Some(g) {
-            if g.expires > s.now && (" ${g.scopes} ".contains(" streaming ") || g.app == "login5") { user = g.user }
+            if g.expires > s.now && (" ${g.scopes} ".contains(" streaming ") || g.app == "login5") {
+                // Spotify may only let its own players' sign-ins play; nobody outside knows.
+                if g.app == strum.play.DESKTOP || !s.db.trips("own-app-refused") { user = g.user }
+            }
         }
     } else if kind == 1 {
         if s.db.credentials.get(secret) is .Some(g) { if g.user == std.text.from_utf8_lossy(strum.play.get(who, 10)?) { user = g.user } }

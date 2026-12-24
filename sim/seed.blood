@@ -42,6 +42,8 @@ pub fn seed(mut db: Db, music: str) needs { std.sys.Fs } fails { std.sys.IoError
     for u in users { db.put("user", u.id, std.json.encode(u)) }
     let app = App { id: APP.clone(), name: "Strum", redirects: ["http://127.0.0.1:8898/login"], users: ["demo", "free"] }
     db.put("app", APP, std.json.encode(app))
+    let desktop = App { id: strum.play.DESKTOP, name: "Spotify for Desktop", redirects: ["http://127.0.0.1:8898/login"], users: ["demo", "free", "outsider"] }
+    db.put("app", desktop.id, std.json.encode(desktop))
     let ids: Vec<str> = []
     let albums: Vec<str> = []
     let lengths: Vec<u64> = []

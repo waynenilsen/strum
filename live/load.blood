@@ -52,7 +52,7 @@ priv fn Live.points(l: Live, mut o: Loader) -> Vec<str> needs { http.Client } {
     } catch { _ => Points { accesspoint: [], spclient: [] } }
     let web = if p.spclient.len() > 0 { p.spclient[0].clone() } else { "spclient.wg.spotify.com:443" }
     o.base = if l.sim.is_empty() { "https://${web}" } else { l.at("spclient.wg.spotify.com", "") }
-    p.accesspoint.push("ap.spotify.com:443")
+    if l.sim.is_empty() { p.accesspoint.push("ap.spotify.com:443") }
     p.accesspoint
 }
 
@@ -104,15 +104,15 @@ priv fn Live.connect(l: Live, mut o: Loader, mut wires: Vec<Wire>) needs { http.
     if wires.len() > 0 { return }
     let points = l.points(mut o)
     let key: [u8] = if l.sim.is_empty() { strum.play.SERVER_KEY } else { strum.play.SIM_KEY }
-    let refused = false
-    for i in 0..std.num.min(points.len(), 4) {
+    if points.len() == 0 { fail LoadError.Gone }
+    for i in 0..4u64 {
+        if i > 0 { nap(std.time.millis(200)) }
         try {
-            let fd = dial(points[i])?
+            let fd = dial(points[i % points.len()])?
             let random = std.sys.Random.bytes(111) ?? Vec.new<u8>()
             if random.len() != 111 { std.sys.Net.close(move fd) ?? (); fail LoadError.Gone }
             wires.push_linear(Wire { fd: move fd, link: strum.play.Link.new(random, key) })
             if l.enter(mut o, mut wires[0])? { return }
-            refused = true
             hang_up(mut wires)
         } catch {
             LoadError.NotAllowed => { hang_up(mut wires); fail LoadError.NotAllowed },
@@ -134,7 +134,7 @@ priv fn Live.enter(l: Live, mut o: Loader, mut w: Wire) -> bool needs { http.Cli
     let s = l.desk.with { mut d => d.session.clone() }
     let reuse = !s.secret.is_empty()
     let secret = if reuse { s.secret.clone() } else if !s.playback.is_empty() { s.playback.clone() } else {
-        try { l.access("")? } catch { AuthError.Refused { .. } => fail LoadError.NotAllowed, AuthError.Later => fail LoadError.Gone }
+        try { l.access("")? } catch { AuthError.Refused { .. } => fail LoadError.Unplayable { why: SIGN_IN }, AuthError.Later => fail LoadError.Gone }
     }
     w.link.login(s.user, secret, reuse, s.device)
     let welcome = false
@@ -168,6 +168,7 @@ priv fn Live.enter(l: Live, mut o: Loader, mut w: Wire) -> bool needs { http.Cli
     if !o.kind.is_empty() && o.kind != "premium" { fail LoadError.Unplayable { why: PREMIUM } }
     true
 }
+const SIGN_IN: str = "Sign in to Spotify first"
 const PREMIUM: str = "Playing here needs Spotify Premium"
 
 priv fn Live.key(l: Live, mut o: Loader, mut wires: Vec<Wire>, cut: strum.play.Cut) -> [u8; 16] needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { LoadError } {
@@ -432,7 +433,7 @@ priv fn Live.failed(l: Live, e: LoadError, no: u64, uri: str) needs { std.sys.Ne
     match e {
         .Gone => l.tell(.Trouble("Can’t reach Spotify")),
         .NotAllowed => l.tell(.Allow),
-        .Unplayable { why } => if why == PREMIUM { l.tell(.Trouble(why.clone())) } else { l.tell(.Bad { uri: uri.clone(), why: why.clone() }) },
+        .Unplayable { why } => if why == PREMIUM || why == SIGN_IN { l.tell(.Trouble(why.clone())) } else { l.tell(.Bad { uri: uri.clone(), why: why.clone() }) },
     }
     l.air.ring()
 }
