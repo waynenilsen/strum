@@ -379,3 +379,22 @@ test "headphones and lock screens go by seconds in speech, by songs in music" {
     let _ = doing(mut s, .Wake)
     assert !s.playing
 }
+test "asked to sign in once more, saying no changes nothing" {
+    let c = ui.Cmds.new<Msg>()
+    let s = State { gate: .Open, client: "abc" }
+    s.talk.blind = true
+    update(mut s, .Do(.Renew), mut c)
+    assert s.gate is .Waiting
+    update(mut s, .Cancel, mut c)
+    assert s.gate is .Open && s.talk.blind
+    update(mut s, .Do(.Renew), mut c)
+    s.hear(.Failed("You chose not to connect Strum."), mut c)
+    assert s.gate is .Open && s.toast.contains("chose not to")
+    update(mut s, .Do(.Renew), mut c)
+    s.hear(.SignedIn, mut c)
+    assert !(s.gate is .Waiting) && !s.talk.blind
+    // The first time there's nothing to go back to.
+    let t = State { gate: .Waiting }
+    t.hear(.Failed("No."), mut c)
+    assert t.gate is .Start
+}
