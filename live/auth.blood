@@ -19,6 +19,8 @@ pub const PORT: u16 = 8898u16
     pub secret: str = ""
     /// An access token from a sign-in for playback alone, until it has been used.
     pub playback: str = ""
+    /// How loud it was left, in percent.
+    pub loud: Option<u64> = .None
 }
 pub fn Session.on(s: Session) -> bool { !s.refresh.is_empty() }
 
@@ -71,8 +73,8 @@ priv fn field(query: str, name: str) -> str {
     ""
 }
 
-/// Waits on this computer for the browser to come back, up to `seconds` or until told to stop.
-pub fn Live.wait_for_browser(l: Live, a: Attempt, seconds: u64, stop: std.sync.WaitFlag) -> str
+/// Waits on this computer for the browser to come back, up to `seconds`, or until attempt `no` is given up.
+pub fn Live.wait_for_browser(l: Live, a: Attempt, seconds: u64, no: u64) -> str
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, AuthError } {
     let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(PORT), std.sys.ListenOptions {})?
     defer std.sys.Net.close(move door) ?? ()
@@ -82,7 +84,7 @@ pub fn Live.wait_for_browser(l: Live, a: Attempt, seconds: u64, stop: std.sync.W
     std.sys.Poll.register(mut p, door.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     let events: Vec<std.sys.PollEvent> = []
     while wall_ms() < until {
-        if stop.is_set() { fail AuthError.Refused { why: "" } }
+        if (l.desk.with { mut d => d.quit || d.attempt != no }) { fail AuthError.Refused { why: "" } }
         events.clear()
         if std.sys.Poll.wait(mut p, mut events, .Some(250000000u64))? == 0 { continue }
         match visit(a, door) ?? Landing.Other {
@@ -185,14 +187,14 @@ pub fn Live.access(l: Live, stale: str) -> str needs { http.Client, std.sys.Cloc
 }
 
 pub fn Live.sign_in(l: Live, s: Session) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
-    l.desk.with { mut d => d.session = s.clone() }
-    save(l.path, s)?
+    let kept = l.desk.with { mut d => let loud = d.session.loud; d.session = s.clone(); d.session.loud = loud; d.session.clone() }
+    save(l.path, kept)?
     l.tell(.SignedIn)
 }
 /// Forgets the account, here and on disk. `why` is shown, unless it's empty.
 pub fn Live.sign_out(l: Live, why: str) needs { std.sys.Fs, std.sys.Net } {
     let left = l.desk.with { mut d =>
-        d.session = Session { client: d.session.client.clone(), device: d.session.device.clone() }
+        d.session = Session { client: d.session.client.clone(), device: d.session.device.clone(), loud: d.session.loud }
         d.session.clone()
     }
     l.stop()
@@ -225,4 +227,36 @@ pub fn Live.allow(l: Live, s: Session) needs { std.sys.Fs, std.sys.Net } {
     }
     save(l.path, now) ?? ()
     l.tell(.SignedIn)
+}
+
+/// The thread that signs in, one attempt at a time.
+pub fn Live.signing(l: Live, scopes: str) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } {
+    loop {
+        let client = try { l.doors.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let (no, device) = l.desk.with { mut d => (d.attempt, d.session.device.clone()) }
+        let playback = client.is_empty()
+        try {
+            let a = l.attempt(if playback { strum.play.DESKTOP } else { client }, if playback { "streaming" } else { scopes })?
+            l.tell(.Browser(a.url.clone()))
+            open_browser(a.url)
+            let s = l.finish(a, l.wait_for_browser(a, 600, no)?, device)?
+            if playback { l.allow(s) } else { l.sign_in(s)? }
+        } catch {
+            AuthError.Refused { why } => if !why.is_empty() { l.tell(.Failed(why.clone())) },
+            AuthError.Later => l.tell(.Failed("Can’t reach Spotify. Try again.")),
+            std.sys.IoError { path, .. } => l.tell(.Failed(if path.contains("session") { "Strum couldn’t save the sign-in to ${path}." } else { "Something else is using port ${PORT} on this computer. Close it and try again." })),
+            std.os.Errno { .. } => l.tell(.Failed("This computer had no random numbers to give.")),
+        }
+    }
+}
+/// The address is on the screen too, so a computer without a browser to open is no failure.
+priv fn open_browser(url: str) needs { std.sys.Process } {
+    try {
+        let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+        let child = std.sys.spawn_io(std.sys.argv_command(["xdg-open", url.clone()]), quiet)?
+        match move child.detach() {
+            .Ok(_) => {},
+            .Err(e) => { let std.sys.IoDetachError { child: back, .. } = move e; let _ = back.close()? },
+        }
+    } catch { std.sys.IoError { .. } => () }
 }

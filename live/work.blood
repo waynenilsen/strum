@@ -44,6 +44,12 @@ pub fn Live.work(l: Live) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sy
     loop {
         let j = try { l.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         let done = l.carry(j)
+        if j.px > 0 && done.status == 200 {
+            done = try {
+                let p = square(picture(done.body)?, j.px)
+                Done { no: j.no, status: 200, side: p.w, body: p.rgba.clone() }
+            } catch { BadPicture { .. } => Done { no: j.no, status: 415, body: [] } }
+        }
         l.desk.with { mut d => d.done.push(move done) }
         l.screen.ring()
     }

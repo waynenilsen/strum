@@ -58,19 +58,26 @@ pub enum Event {
     Trouble(str)
     /// Spotify wants a separate sign-in before this computer can play.
     Allow
+    /// The browser should open this address.
+    Browser(str)
+    /// Signing in stopped, and why.
+    Failed(str)
     SignedIn
     SignedOut(str)
 }
 
-/// A web request for one of the workers.
-pub struct Job { pub no: u64, pub method: str, pub url: str, pub body: str = "", pub token: bool = true }
-pub struct Done { pub no: u64, pub status: u64, pub body: Vec<u8> }
+/// A web request for one of the workers. With `px` it's a picture, wanted no more than that many pixels across.
+pub struct Job { pub no: u64, pub method: str, pub url: str, pub body: str = "", pub token: bool = true, pub px: u64 = 0 }
+/// An answer. A picture comes as RGBA, `side` across.
+pub struct Done { pub no: u64, pub status: u64, pub body: Vec<u8>, pub side: u64 = 0 }
 
 pub struct Desk {
     pub quit: bool = false
     pub session: Session = Session {}
     /// One thread is fetching a new access token; others wait for it.
     pub renewing: bool = false
+    /// The sign-in attempt that counts; older ones give up.
+    pub attempt: u64 = 0
     pub cur: Reel = Reel {}
     pub after: Reel = Reel {}
     pub next: str = ""
@@ -93,6 +100,8 @@ pub struct Live {
     pub load: Bell
     pub air: Bell
     pub jobs: std.sync.Channel<Job>
+    /// Client IDs to sign in through; an empty one is for playback alone.
+    pub doors: std.sync.Channel<str>
 }
 
 pub fn Live.new(sim: str, path: str, move session: Session) -> Live needs { std.sys.Unix, std.sys.Net, std.sys.Env } fails { std.sys.IoError } {
@@ -103,21 +112,23 @@ pub fn Live.new(sim: str, path: str, move session: Session) -> Live needs { std.
     let air = Bell.new()?
     Live {
         sim: sim.clone(), path: path.clone(), speaker: speaker_path(), cookies: cookie_paths(), desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
-        screen: move screen, load: move load, air: move air, jobs: std.sync.Channel.new<Job>(0)
+        screen: move screen, load: move load, air: move air, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0)
     }
 }
 pub fn Live.close(move l: Live) needs { std.sys.Net } {
-    let Live { desk, screen, load, air, jobs, .. } = move l
+    let Live { desk, screen, load, air, jobs, doors, .. } = move l
     let _ = std.sync.Mutex.into_inner(move desk)
     screen.close()
     load.close()
     air.close()
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move doors)
 }
 /// Asks every thread to finish.
 pub fn Live.quit(l: Live) needs { std.sys.Net } {
     l.desk.with { mut d => d.quit = true }
     std.sync.Channel.close(l.jobs)
+    std.sync.Channel.close(l.doors)
     l.load.ring()
     l.air.ring()
 }
@@ -147,13 +158,13 @@ pub fn Live.news(l: Live) -> (Vec<Event>, Vec<Done>) needs { std.sys.Net } {
 pub fn Live.ask(l: Live, move j: Job) { let _ = l.jobs.send(move j) }
 
 /// Plays `uri` from `ms`, then `next` unless it's empty.
-pub fn Live.play(l: Live, uri: str, ms: u64, next: str) needs { std.sys.Net } {
+pub fn Live.play(l: Live, uri: str, ms: u64, next: str, playing: bool = true) needs { std.sys.Net } {
     l.desk.with { mut d =>
         d.count += 1
         d.cur = Reel { no: d.count, uri: uri.clone(), from_ms: ms }
         d.after = Reel {}
         d.next = next.clone()
-        d.playing = true
+        d.playing = playing
     }
     l.load.ring()
     l.air.ring()
@@ -173,6 +184,9 @@ pub fn Live.loud(l: Live, v: f32) needs { std.sys.Net } {
     l.desk.with { mut d => d.volume = v }
     l.air.ring()
 }
+/// Starts signing in; what comes of it is news.
+pub fn Live.begin(l: Live, client: str) { l.give_up(); let _ = l.doors.send(client.clone()) }
+pub fn Live.give_up(l: Live) { l.desk.with { mut d => d.attempt += 1 } }
 /// Lets go of the speaker and the track.
 pub fn Live.stop(l: Live) needs { std.sys.Net } {
     l.desk.with { mut d => d.count += 1; d.cur = Reel {}; d.after = Reel {}; d.next = ""; d.playing = false }

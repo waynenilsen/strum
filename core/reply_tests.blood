@@ -8,20 +8,20 @@ priv fn land_on(mut s: State, want: Want, status: u64, body: str) {
 }
 
 test "what's playing lands, with its cover and whether it's saved asked for" {
-    let s = State { now_ns: 5_000_000_000 }
+    let s = State { here: false, now_ns: 5_000_000_000 }
     land_on(mut s, .Player, 200, "{\"device\":{\"id\":\"d\",\"name\":\"Phone\",\"is_active\":true,\"volume_percent\":40},\"repeat_state\":\"track\",\"shuffle_state\":true,\"progress_ms\":1000,\"is_playing\":true,\"item\":${TRACK}}")
     let .Some(song) = s.song else { assert false; return }
     assert song.artist == "A, B"
     assert song.art == "mid"
     assert s.speaker == "Phone"
     assert s.repeat == Repeat.Track
-    assert s.asks.len() == 2
+    assert s.asks.len() == 3
     s.now_ns = 7_000_000_000
     assert s.position() == 3000
 }
 
 test "an answer from before a change doesn't undo it" {
-    let s = State { settling: true, playing: true }
+    let s = State { here: false, settling: true, playing: true }
     land_on(mut s, .Player, 200, r#"{"is_playing":false}"#)
     assert s.playing
 }
@@ -33,7 +33,7 @@ test "nothing playing is not an error" {
 }
 
 test "with no active speaker, the chosen one gets what was tapped" {
-    let s = State {}
+    let s = State { here: false }
     land_on(mut s, .Told(strum.wire.play("spotify:album:9", [], "")), 404, "{}")
     assert s.sheet == Sheet.Speakers
     s.speakers.push(Speaker { id: "d 1", name: "Phone", active: false })
@@ -58,8 +58,8 @@ test "a late search is dropped, and bad data only makes a message" {
 
 test "an album's songs take its cover, and a closed playlist says so" {
     let s = State { page: .Some(Page { card: Card { uri: "u", art: "c", title: "Al", is_album: true } }) }
-    land_on(mut s, .Page("u"), 200, r#"{"items":[{"name":"T","uri":"spotify:track:1"}]}"#)
+    land_on(mut s, .Page("u", 0), 200, r#"{"items":[{"name":"T","uri":"spotify:track:1"}]}"#)
     if s.page is .Some(p) { assert p.songs[0].art == "c" }
-    land_on(mut s, .Page("u"), 403, "")
+    land_on(mut s, .Page("u", 0), 403, "")
     if s.page is .Some(p) { assert !p.note.is_empty() }
 }

@@ -1,0 +1,136 @@
+namespace strum
+
+priv fn song(n: u64) -> Song { Song { uri: "t${n}", title: "Song ${n}", ms: 10_000 } }
+priv fn five() -> State {
+    let s = State { now_ns: 1_000_000_000 }
+    for i in 0..5u64 { s.top.push(song(i)) }
+    s
+}
+priv fn tap(mut s: State, move m: Msg) { let c = ui.Cmds.new<Msg>(); update(mut s, move m, mut c) }
+priv fn heard(mut s: State, h: Heard) { let c = ui.Cmds.new<Msg>(); s.hear(h, mut c) }
+priv fn uri(s: State) -> str { if s.song is .Some(x) { x.uri.clone() } else { "" } }
+priv fn queue(s: State) -> str { let o = ""; for x in s.queue { o = "${o}${x.uri} " }; o }
+/// The last thing the player here was told.
+priv fn order(s: State) -> str {
+    if s.orders.is_empty() { return "" }
+    match s.orders[s.orders.len() - 1] {
+        .Play { uri, ms, next, paused } => "play ${uri} ${ms} ${next} ${paused}"
+        .Pause(on) => "pause ${on}"
+        .Follow(next) => "follow ${next}"
+        .Loud(_) => "loud"
+        .Stop => "stop"
+        .SignIn(c) => "signin ${c}"
+        .Cancel => "cancel"
+        .SignOut => "signout"
+    }
+}
+
+test "a tapped song plays here, and the rest follow" {
+    let s = five()
+    tap(mut s, .Play(.Top, 1))
+    assert order(s) == "play t1 0 t2 false"
+    assert queue(s) == "t2 t3 t4 "
+    // Nothing moves until there's sound.
+    s.now_ns = 3_000_000_000
+    assert s.position() == 0
+    heard(mut s, .At { uri: "t1", ms: 20 })
+    s.now_ns = 4_000_000_000
+    assert s.position() == 1020
+    heard(mut s, .Turned("t2"))
+    assert uri(s) == "t2" && order(s) == "follow t3"
+    heard(mut s, .Turned("t3")); heard(mut s, .Turned("t4"))
+    assert order(s) == "follow "
+    heard(mut s, .Over)
+    assert !s.playing && uri(s) == "t4"
+    // Play starts the last one over, from the top.
+    tap(mut s, .Toggle)
+    assert order(s) == "play t4 0  false"
+}
+
+test "back restarts the song, or goes to the one before" {
+    let s = five()
+    tap(mut s, .Play(.Top, 0)); tap(mut s, .Next)
+    assert uri(s) == "t1"
+    heard(mut s, .At { uri: "t1", ms: 5000 })
+    tap(mut s, .Previous)
+    assert order(s) == "play t1 0 t2 false"
+    tap(mut s, .Previous)
+    assert order(s) == "play t0 0 t1 false"
+    assert queue(s) == "t1 t2 t3 t4 "
+}
+
+test "picked songs come first and survive shuffle" {
+    let s = five()
+    tap(mut s, .Play(.Top, 0))
+    tap(mut s, .RowDrop(.Top, 4, 200.0))
+    assert order(s) == "follow t4"
+    tap(mut s, .Shuffle)
+    assert s.queue.len() == 5 && s.queue[0].uri == "t4"
+    tap(mut s, .Shuffle)
+    assert queue(s) == "t4 t1 t2 t3 t4 "
+}
+
+test "repeating a list goes round, and repeating a song stays" {
+    let s = five()
+    tap(mut s, .Repeat)
+    tap(mut s, .Play(.Top, 4))
+    assert order(s) == "play t4 0 t0 false"
+    tap(mut s, .Repeat)
+    assert order(s) == "follow t4"
+    heard(mut s, .Turned("t4"))
+    assert uri(s) == "t4" && order(s) == "follow t4"
+    tap(mut s, .Next)
+    assert uri(s) == "t0"
+}
+
+test "songs that won't play are passed over, but not for ever" {
+    let s = five()
+    tap(mut s, .Play(.Top, 0))
+    // The next one, found out early.
+    heard(mut s, .Bad { uri: "t1", why: "gone" })
+    assert queue(s) == "t2 t3 t4 " && order(s) == "follow t2"
+    heard(mut s, .Bad { uri: "t0", why: "gone" })
+    assert order(s) == "play t2 0 t3 false" && s.toast == "gone"
+    heard(mut s, .Bad { uri: "t2", why: "gone" }); heard(mut s, .Bad { uri: "t3", why: "gone" }); heard(mut s, .Bad { uri: "t4", why: "gone" })
+    assert !s.playing
+}
+
+test "seeking while paused stays paused" {
+    let s = five()
+    tap(mut s, .Play(.Top, 0)); heard(mut s, .At { uri: "t0", ms: 0 })
+    tap(mut s, .Toggle)
+    assert order(s) == "pause true"
+    tap(mut s, .Seek(0.5))
+    assert order(s) == "play t0 5000 t1 true"
+    tap(mut s, .Toggle)
+    assert order(s) == "pause false"
+}
+
+test "playing moves to another speaker and back" {
+    let s = five()
+    tap(mut s, .Play(.Top, 0)); heard(mut s, .At { uri: "t0", ms: 4000 })
+    s.speakers = [Speaker { id: "", name: HERE, active: true }, Speaker { id: "k", name: "Kitchen", active: false }]
+    tap(mut s, .Speaker(1))
+    assert order(s) == "stop" && !s.here
+    assert s.asks[s.asks.len() - 1].call.body == r#"{"uris":["t0","t1","t2","t3","t4"],"position_ms":4000}"#
+    tap(mut s, .Speaker(0))
+    assert s.here && order(s) == "play t0 4000 t1 false"
+}
+
+test "signing in asks for a whole Client ID, and a failure goes back to it" {
+    let s = State { gate: .Start, client: "abc" }
+    tap(mut s, .SignIn)
+    assert s.orders.is_empty() && !s.gate_note.is_empty()
+    tap(mut s, .Client(" 57a3e57a3e57a3e57a3e57a3e57a3e00 ")); tap(mut s, .SignIn)
+    assert order(s) == "signin 57a3e57a3e57a3e57a3e57a3e57a3e00" && s.gate == Gate.Waiting
+    heard(mut s, .Failed("no"))
+    assert s.gate == Gate.Start && s.gate_note == "no"
+    heard(mut s, .SignedIn)
+    assert s.gate == Gate.Open && s.asks.len() > 0
+    heard(mut s, .Allow)
+    assert s.gate == Gate.Playback
+    tap(mut s, .SignIn)
+    assert order(s) == "signin "
+    heard(mut s, .SignedOut("bye"))
+    assert s.gate == Gate.Start && s.gate_note == "bye" && s.song is .None
+}

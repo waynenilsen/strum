@@ -73,12 +73,12 @@ pub struct Call {
 @derive(std.Json) pub struct SavedAlbum { pub album: Option<Album> }
 @derive(std.Json) pub struct SavedAlbums { pub items: Vec<SavedAlbum> }
 @derive(std.Json) pub struct Search { pub tracks: Option<Tracks>, pub albums: Option<Albums>, pub playlists: Option<Playlists> }
-@derive(std.Json) pub struct Token { pub access_token: str, pub refresh_token: Option<str>, pub expires_in: u64 = 3600 }
 
 @derive(std.Json) pub struct Offset { pub uri: str }
 @derive(std.Json) pub struct PlayContext { pub context_uri: str, pub offset: Offset }
 @derive(std.Json) pub struct PlayAll { pub context_uri: str }
 @derive(std.Json) pub struct PlayUris { pub uris: Vec<str>, pub offset: Offset }
+@derive(std.Json) pub struct PlayFrom { pub uris: Vec<str>, pub position_ms: u64 }
 @derive(std.Json) pub struct Transfer { pub device_ids: Vec<str>, pub play: bool }
 
 const HEX: str = "0123456789ABCDEF"
@@ -107,8 +107,8 @@ pub fn top_tracks() -> Call { get("/me/top/tracks?time_range=short_term&limit=20
 pub fn saved_tracks(offset: u64) -> Call { get("/me/tracks?limit=50&offset=${offset}") }
 pub fn saved_albums() -> Call { get("/me/albums?limit=50") }
 pub fn playlists() -> Call { get("/me/playlists?limit=50") }
-pub fn playlist_items(id: str) -> Call { get("/playlists/${enc(id)}/items?limit=50") }
-pub fn album_tracks(id: str) -> Call { get("/albums/${enc(id)}/tracks?limit=50") }
+pub fn playlist_items(id: str, offset: u64) -> Call { get("/playlists/${enc(id)}/items?limit=50&offset=${offset}") }
+pub fn album_tracks(id: str, offset: u64) -> Call { get("/albums/${enc(id)}/tracks?limit=50&offset=${offset}") }
 /// Development-mode apps get at most 10 results of each type.
 pub fn search(q: str) -> Call { get("/search?q=${enc(q)}&type=track,album,playlist&limit=10") }
 
@@ -129,6 +129,11 @@ pub fn transfer(device: str) -> Call {
 /// A play request, aimed at one speaker.
 pub fn on_device(call: Call, device: str) -> Call {
     Call { method: call.method, path: "${call.path}?device_id=${enc(device)}", body: call.body.clone() }
+}
+/// Plays `uris` on one speaker from the first of them, `ms` in.
+pub fn hand_over(device: str, uris: Vec<str>, ms: u64) -> Call {
+    let call = Call { method: .Put, path: "/me/player/play", body: std.json.encode(PlayFrom { uris: uris.clone(), position_ms: ms }) }
+    on_device(call, device)
 }
 /// Plays `context` (an album or playlist URI) from `track`, or `uris` from it when there's no context.
 pub fn play(context: str, uris: Vec<str>, track: str) -> Call {

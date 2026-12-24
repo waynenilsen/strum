@@ -22,7 +22,7 @@ const MIXES: [(str, str); 6] = [
 ]
 
 pub fn demo_state() -> State {
-    let s = State { demo: true }
+    let s = State { demo: true, playing: true }
     for i in 0..DEMO.len() {
         let (title, artist, album, sec) = DEMO[i]
         let song = Song { uri: "demo:${i}", title: title.clone(), artist: artist.clone(), album: album.clone(), art: "demo:${i / 3}", ms: sec * 1000 }
@@ -43,6 +43,7 @@ pub fn demo_state() -> State {
     s.speaker = "This device"
     s.song = .Some(s.top[0].clone())
     for i in 1..8u64 { s.queue.push(s.top[i].clone()) }
+    s.list = s.top.clone()
     s.base_ms = 83_000
     s
 }

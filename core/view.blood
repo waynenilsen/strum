@@ -52,7 +52,7 @@ priv fn round(mut v: ui.View<Msg>, key: str, label: str, which: Icon, side: f32,
 }
 
 pub fn cover(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32, radius: f32) {
-    let have = s.cover_of(art)
+    let have = s.cover_of(art, if side <= 60.0 { SMALL } else if side <= 240.0 { MIDDLE } else { LARGE })
     // Only an empty cover needs a ground: under a picture it would show around the corners.
     let st = ui.Style { radius, corners: .Squircle, bg: if have is .None { .Some(rgb(LINE)) } else { .None }, clip_children: true }
     v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: v.style(st) }) { mut v =>
@@ -126,6 +126,16 @@ priv fn shelf(mut v: ui.View<Msg>, s: State, key: str, which: Shelf, w: f32) {
     }
 }
 
+/// A labelled button. The main one on a screen is `bright`.
+priv fn pill(mut v: ui.View<Msg>, key: str, label: str, bright: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(if bright { rgb(ACCENT) } else { rgb(RAISED) }), pressed_opacity: .Some(0.7), corners: .Capsule })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(if bright { 54.0 } else { 48.0 }), align: .Center, pad: ui.Insets.xy(if bright { 30.0 } else { 22.0 }, 0.0), style: st }) { mut v =>
+        v.text("t", label, v.style(ui.Style { font: ui.Font.sized(if bright { 17.0 } else { 15.0 }, ui.FACE_MEDIUM), color: .Some(if bright { rgb(BG) } else { rgb(INK) }) }))
+    }
+    v.on_click(move msg)
+    v.describe(0, label)
+}
+
 priv fn note(mut v: ui.View<Msg>, key: str, title: str, more: str) {
     v.col(key, ui.Box { gap: 6.0, pad: ui.Insets.xy(20.0, 40.0) }) { mut v =>
         say(mut v, "t", title, 17.0, ui.FACE_MEDIUM, rgb(INK))
@@ -135,7 +145,9 @@ priv fn note(mut v: ui.View<Msg>, key: str, title: str, more: str) {
 
 priv fn songs(mut v: ui.View<Msg>, s: State, key: str, l: List) {
     let all = s.songs(l)
-    v.col(key, ui.Box {}) { mut v => for i in 0..all.len() { song_row(mut v, s, l, i, all[i]) } }
+    let shown = if l is .Page { if s.page is .Some(p) { p.shown } else { 0 } } else { all.len() }
+    v.col(key, ui.Box {}) { mut v => for i in 0..std.num.min(shown, all.len()) { song_row(mut v, s, l, i, all[i]) } }
+    if shown < all.len() || (l is .Saved && s.more_saved) { v.row("morewrap", ui.Box { pad: ui.Insets.xy(20.0, 16.0) }) { mut v => pill(mut v, "more", "Show more songs", false, .More) } }
 }
 
 priv fn title(mut v: ui.View<Msg>, text: str) {
@@ -147,11 +159,16 @@ priv fn title(mut v: ui.View<Msg>, text: str) {
 priv fn home(mut v: ui.View<Msg>, s: State, w: f32) {
     title(mut v, "Listen")
     if s.demo {
-        v.row("demo", ui.Box { pad: ui.Insets.xy(20.0, 0.0) }) { mut v => prose(mut v, "t", "Demo with a made-up library. There’s no sound.", 14.0, rgb(DIM)) }
+        v.row("demo", ui.Box { pad: ui.Insets.xy(20.0, 0.0) }) { mut v => prose(mut v, "t", "A demo with a made-up library. There’s no sound.", 14.0, rgb(DIM)) }
     }
     if s.mixes.len() > 0 { heading(mut v, "h1", "Your playlists"); shelf(mut v, s, "mixes", .Mixes, w) }
     if s.recent.len() > 0 { heading(mut v, "h2", "Played recently"); songs(mut v, s, "recent", .Recent) }
     if s.top.len() > 0 { heading(mut v, "h3", "On repeat this month"); songs(mut v, s, "top", .Top) }
+}
+
+/// Text being typed, on the ground of the box around it. The hint in an empty field is dim.
+priv fn typing(pt: f32, empty: bool) -> ui.Style {
+    ui.Style { font: ui.Font.sized(pt, ui.FACE_REGULAR), color: .Some(if empty { rgb(DIM) } else { rgb(INK) }), caret_ink: .Some(rgb(ACCENT)), bg: .Some(rgb(RAISED)), pad: ui.Insets.xy(0.0, (50.0 - pt * 1.36) / 2.0) }
 }
 
 priv fn search(mut v: ui.View<Msg>, s: State, w: f32) {
@@ -160,7 +177,7 @@ priv fn search(mut v: ui.View<Msg>, s: State, w: f32) {
     v.row("fieldwrap", ui.Box { pad: ui.Insets.xy(20.0, 10.0) }) { mut v =>
         v.row("field", ui.Box { h: .Fixed(54.0), gap: 10.0, align: .Center, style: box }) { mut v =>
             icon(mut v, "i", .Search, 22.0, rgb(DIM))
-            let st = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_REGULAR), color: .Some(rgb(INK)), caret_ink: .Some(rgb(ACCENT)) })
+            let st = v.style(typing(17.0, s.query.is_empty()))
             v.field("q", "Songs, albums and playlists", s.query, ui.FieldSpec { h: .Fixed(50.0), style: st }) { move q => .Query(move q) }
             if !s.query.is_empty() { round(mut v, "x", "Clear the search", .Close, 48.0, 18.0, rgb(DIM), .None, .Clear) }
         }
@@ -183,12 +200,7 @@ priv fn library(mut v: ui.View<Msg>, s: State, w: f32) {
     songs(mut v, s, "saved", .Saved)
     if !s.demo {
         v.row("outwrap", ui.Box { pad: ui.Insets.xy(20.0, 26.0) }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(LINE)), corners: .Capsule })
-            v.row("out", ui.Box { w: .Hug, h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(22.0, 0.0), style: st }) { mut v =>
-                v.text("t", "Sign out of Spotify", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(rgb(INK)) }))
-            }
-            v.on_click(.SignOut)
-            v.describe(0, "Sign out of Spotify")
+            pill(mut v, "out", "Sign out of Spotify", false, .SignOut)
         }
     }
 }
@@ -227,7 +239,7 @@ priv fn swipe_of(s: State, g: Grip) -> f32 {
 }
 
 priv fn tint(s: State) -> ui.Color {
-    if s.song is .Some(x) { if s.cover_of(x.art) is .Some(c) { return c.tint } }
+    if s.song is .Some(x) { if s.cover_of(x.art, SMALL) is .Some(c) { return c.tint } }
     rgb(0x3a3645)
 }
 
@@ -332,7 +344,7 @@ priv fn player_controls(mut v: ui.View<Msg>, s: State, song: Song, w: f32, roomy
         v.row("dev", ui.Box { w: .Hug, h: .Fixed(48.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: dev }) { mut v =>
             icon(mut v, "i", .Speaker, 20.0, rgb(INK))
             let small = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(rgb(INK)) })
-            v.text("t", if s.speaker.is_empty() { "Choose a speaker" } else { s.speaker }, small)
+            v.text("t", if s.here { HERE } else if s.speaker.is_empty() { "Choose a speaker" } else { s.speaker }, small)
         }
         v.on_click(.Sheet(.Speakers))
         v.describe(0, "Speakers and volume")
@@ -389,7 +401,7 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
             if s.sheet is .Queue {
                 v.scroll("list", ui.Box { h: .Fill }) { mut v =>
                     if s.queue.is_empty() { note(mut v, "none", "Nothing queued", "Drag a song to the right to play it next.") }
-                    for i in 0..s.queue.len() {
+                    for i in 0..std.num.min(s.queue.len(), ROWS) {
                         v.row_ix(i, ui.Box { h: .Fixed(66.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(22.0, 6.0), style: v.style(ui.Style { pressed_bg: .Some(rgb(LINE)) }) }) { mut v =>
                             cover(mut v, "art", s, s.queue[i].art, 48.0, 8.0)
                             v.col("words", ui.Box { gap: 3.0 }) { mut v =>
@@ -418,6 +430,46 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
         }
         // Taps on the card itself stay on it.
         v.on_click(.Wake)
+    }
+}
+
+priv fn entry(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    let box = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 16.0, corners: .Squircle, pad: ui.Insets.xy(16.0, 0.0) })
+    v.row(key, ui.Box { h: .Fixed(54.0), align: .Center, style: box }) { mut v =>
+        let st = v.style(typing(16.0, value.is_empty()))
+        v.field("f", label, value, ui.FieldSpec { h: .Fixed(50.0), style: st }) { move t => send(move t) }
+    }
+}
+
+/// Signing in, start to finish.
+priv fn gate(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let col = least(w - 48.0, 460.0)
+    v.scroll("gate", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(24.0, if h > 700.0 { 72.0 } else { 28.0 }) }) { mut v =>
+            v.col("col", ui.Box { w: .Fixed(col), gap: 16.0 }) { mut v =>
+                say(mut v, "name", "Strum", 40.0, ui.FACE_BOLD, rgb(ACCENT))
+                let playback = s.gate is .Playback
+                if !s.browser.is_empty() {
+                    say(mut v, "t", "Finish in your browser", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+                    prose(mut v, "m", "Sign in to Spotify there and choose Agree. Strum goes on by itself.", 16.0, rgb(DIM))
+                    prose(mut v, "m2", "If no browser opened, open this address on this computer:", 14.0, rgb(DIM))
+                    entry(mut v, "url", "Sign-in address", s.browser, { move _ => .Wake })
+                    pill(mut v, "x", "Cancel", false, .Cancel)
+                } else if playback {
+                    say(mut v, "t", "One more step to play here", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+                    prose(mut v, "m", "Spotify won’t let your own app’s sign-in play music on this computer. A second sign-in, under the name of Spotify’s desktop app, can. Strum uses it only for playing.", 16.0, rgb(DIM))
+                    pill(mut v, "go", "Allow playing here", true, .SignIn)
+                    pill(mut v, "x", "Not now", false, .Cancel)
+                } else {
+                    say(mut v, "t", "Sign in to Spotify", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+                    prose(mut v, "m", "Playing needs Spotify Premium, and an app of your own at developer.spotify.com. Make one there, add this redirect address, then paste its Client ID here.", 16.0, rgb(DIM))
+                    entry(mut v, "back", "Redirect address", "http://127.0.0.1:8898/login", { move _ => .Wake })
+                    entry(mut v, "id", "Client ID", s.client, { move t => .Client(move t) })
+                    pill(mut v, "go", if s.gate is .Waiting { "Opening your browser…" } else { "Sign in with Spotify" }, true, .SignIn)
+                }
+                if !s.gate_note.is_empty() { prose(mut v, "note", s.gate_note, 15.0, rgb(ACCENT)) }
+            }
+        }
     }
 }
 
@@ -457,7 +509,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(INK)) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Back)
-        if s.player_open && s.song is .Some(x) {
+        if !(s.gate is .Open) {
+            gate(mut v, s, w, h)
+        } else if s.player_open && s.song is .Some(x) {
             player(mut v, s, x, w, h)
         } else if rail {
             v.row("wide", ui.Box { h: .Fill }) { mut v =>

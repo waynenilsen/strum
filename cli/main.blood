@@ -43,10 +43,8 @@ priv fn run(args: Vec<str>, sim: str) -> u8
             let playback = args.contains("--playback")
             let a = l.attempt(if playback { strum.play.DESKTOP } else { args[1] }, if playback { "streaming" } else { strum.wire.SCOPES })?
             say(a.url)
-            let stop = std.sync.WaitFlag.new()
-            defer std.sync.WaitFlag.close(move stop)
             try {
-                let code = l.wait_for_browser(a, 60, stop)?
+                let code = l.wait_for_browser(a, 60, 0)?
                 let s = l.finish(a, code, session.device)?
                 if playback { l.allow(s) } else { l.sign_in(s)? }
                 say("signed in")
@@ -154,7 +152,7 @@ priv fn listen(l: strum.live.Live, uris: Vec<str>, from: u64) -> u8 needs { std.
                 },
                 .Trouble(why) => { say("${t} trouble ${why}"); return 1 },
                 .Allow => { say("${t} needs a playback sign-in"); return 3 },
-                .SignedIn => say("${t} signed in"),
+                .SignedIn | .Browser(_) | .Failed(_) => {},
                 .SignedOut(why) => { say("${t} signed out: ${why}"); return 1 },
             }
         }
