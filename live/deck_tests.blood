@@ -30,6 +30,26 @@ fn sounding(w: view std.sync.Shared<std.sync.Mutex<World>>) -> str {
     }
     said.clone()
 }
+/// Someone picks the speaker called `name` in Spotify's own app. False when it's greyed out there.
+fn picked(w: view std.sync.Shared<std.sync.Mutex<World>>, name: str) -> bool {
+    on(w) { mut w =>
+        let p = w.sim.settle("demo")
+        if strum.sim.stuck(p) { return false }
+        for k in w.sim.db.devices.all() { if k.name.starts_with(name) { p.device = k.id.clone() } }
+        p.playing = true
+        p.since = w.sim.now
+        w.sim.keep("demo", p)
+        true
+    }
+}
+/// How often Soloist has said it's no longer the one playing.
+fn let_goes(r: Rig) -> u64 needs { std.sys.Fs } { (std.text.from_utf8_lossy(std.sys.Fs.read(r.l.log()) ?? Vec.new<u8>())).split("no longer active device").len() - 1 }
+/// Someone puts something on at the speaker called `name`, which takes over whatever was playing here.
+fn moved(w: view std.sync.Shared<std.sync.Mutex<World>>, name: str) {
+    on(w) { mut w => let p = w.sim.settle("demo"); for k in w.sim.db.devices.all() { if k.name.starts_with(name) { p.device = k.id.clone() } }; w.sim.keep("demo", p) }
+}
+/// How many requests so far could have changed what plays, or where.
+fn pushes(w: view std.sync.Shared<std.sync.Mutex<World>>) -> u64 { on(w) { mut w => let n = 0u64; for a in w.asked { if !a.starts_with("GET ") && a.contains("/v1/me/player") { n += 1 } }; n } }
 fn id(name: str) -> str { strum.sim.id_for("track ${name}") }
 
 test "from nothing to music: the key, the download, being picked, playing" {
@@ -189,14 +209,115 @@ test "someone else's speaker takes over, and Strum follows" {
         defer r.close()
         r.does(.Play(.Found, 0))
         r.run(w, 1000)
-        on(w) { mut w => let p = w.sim.settle("demo"); for k in w.sim.db.devices.all() { if k.name.starts_with("Kitchen") { p.device = k.id.clone() } }; w.sim.keep("demo", p) }
-        r.run(w, 3000)
+        moved(w, "Kitchen")
+        let before = pushes(w)
+        for _ in 0..4u64 { r.run(w, 3000); r.does(.Poll); assert sounding(w).starts_with("elsewhere") }
+        assert pushes(w) == before
         assert !r.s.here && r.s.speaker.starts_with("Kitchen")
         r.does(.Sheet(.Speakers))
         r.run(w, 500)
         for i in 0..r.s.speakers.len() { if r.s.speakers[i].id.is_empty() { r.does(.Speaker(i)); break } }
         r.run(w, 3000)
         assert r.s.here && sounding(w).starts_with("here")
+    }
+}
+test "a speaker picked elsewhere while a song is being started here isn't fought over" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.does(.Play(.Found, 0))
+        r.run(w, 1000)
+        assert sounding(w).starts_with("here")
+        fault(w, "unlisted", 4)
+        r.does(.Play(.Found, 1))
+        r.run(w, 500)
+        moved(w, "Kitchen")
+        for _ in 0..16u64 { r.run(w, 500); assert sounding(w).starts_with("elsewhere") }
+        assert !r.s.here && !r.s.starting && r.s.pending is .None && r.s.speaker.starts_with("Kitchen")
+        // Asked for here again, it plays here again.
+        on(w) { mut w => w.sim.db.put("fault", "unlisted", "-") }
+        r.does(.Sheet(.Speakers))
+        r.run(w, 500)
+        for i in 0..r.s.speakers.len() { if r.s.speakers[i].id.is_empty() { r.does(.Speaker(i)); break } }
+        r.run(w, 3000)
+        assert r.s.here && r.s.loaded && sounding(w).starts_with("here")
+        r.does(.Play(.Found, 1))
+        r.run(w, 1000)
+        assert sounding(w) == "here ${id("Hungarian Dance No. 5")}" && r.s.playing
+    }
+}
+test "a list that has stopped doesn't keep Spotify from playing elsewhere" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.does(.Play(.Found, 1))
+        r.run(w, 3000)
+        assert sounding(w) == "here ${id("Hungarian Dance No. 5")}" && !picked(w, "Kitchen")
+        // A short pause is only a pause.
+        r.does(.Toggle)
+        r.run(w, 2000)
+        let before = pushes(w)
+        r.does(.Toggle)
+        r.run(w, 8000)
+        assert sounding(w).starts_with("here") && pushes(w) == before && let_goes(r) == 0
+        // After a longer one the others can be picked, and Spotify wasn't asked anything for it.
+        r.does(.Toggle)
+        r.run(w, 1500)
+        let quiet = on(w) { mut w => w.asked.len() }
+        r.run(w, 5000)
+        assert let_goes(r) == 1 && r.s.here && !r.s.playing && on(w) { mut w => w.asked.len() } == quiet
+        // Going on is as if nothing had happened: the same song, at the same place.
+        let at = r.s.position()
+        r.does(.Toggle)
+        r.run(w, 1000)
+        assert sounding(w) == "here ${id("Hungarian Dance No. 5")}" && r.s.playing && r.s.loaded
+        assert on(w) { mut w => w.sim.settle("demo").ms } >= at && r.s.position() < at + 2000
+        r.does(.Toggle)
+        r.run(w, 7000)
+        assert picked(w, "Kitchen")
+        r.run(w, 3000)
+        assert sounding(w).starts_with("elsewhere") && !r.s.here && r.s.speaker.starts_with("Kitchen")
+    }
+}
+test "a list moves to another speaker and back, though Spotify won't transfer it" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.does(.Play(.Found, 1))
+        r.run(w, 3000)
+        r.does(.Sheet(.Speakers))
+        r.run(w, 500)
+        for i in 0..r.s.speakers.len() { if r.s.speakers[i].name.starts_with("Kitchen") { r.does(.Speaker(i)); break } }
+        r.run(w, 3000)
+        assert sounding(w) == "elsewhere ${id("Hungarian Dance No. 5")}" && !r.s.here && r.s.playing
+        assert on(w) { mut w => w.sim.settle("demo").ms } > 5000
+        r.does(.Sheet(.Speakers))
+        r.run(w, 500)
+        for i in 0..r.s.speakers.len() { if r.s.speakers[i].id.is_empty() { r.does(.Speaker(i)); break } }
+        r.run(w, 3000)
+        assert sounding(w) == "here ${id("Hungarian Dance No. 5")}" && r.s.here && r.s.playing
+    }
+}
+test "an album stays ready here while it's paused, since it can be moved from Spotify's own app" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        let uri = on<str>(w) { mut w => let u = ""; for a in w.sim.db.albums.all() { if u.is_empty() && a.tracks.len() > 1 { u = "spotify:album:${a.id}" } }; u }
+        r.s.page = .Some(strum.Page { card: strum.Card { uri: uri.clone(), is_album: true }, loading: false })
+        r.does(.PlayPage)
+        r.run(w, 2000)
+        assert sounding(w).starts_with("here")
+        r.does(.Toggle)
+        r.run(w, 10000)
+        assert let_goes(r) == 0 && r.s.loaded && picked(w, "Kitchen")
     }
 }
 test "Spotify not knowing the new speaker yet is waited out" {

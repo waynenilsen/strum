@@ -121,6 +121,7 @@ pub struct Call {
 @derive(std.Json) pub struct PlayAll { pub context_uri: str }
 @derive(std.Json) pub struct PlayUris { pub uris: Vec<str>, pub offset: Offset }
 @derive(std.Json) pub struct PlayFrom { pub uris: Vec<str>, pub position_ms: u64 }
+@derive(std.Json) pub struct PlayUrisAt { pub uris: Vec<str>, pub offset: Offset, pub position_ms: u64 }
 @derive(std.Json) pub struct Transfer { pub device_ids: Vec<str>, pub play: bool }
 
 const HEX: str = "0123456789ABCDEF"
@@ -182,6 +183,10 @@ pub fn on_device(call: Call, device: str) -> Call {
 /// Plays `uris` from the first of them, `ms` in.
 pub fn play_at(uris: Vec<str>, ms: u64) -> Call {
     Call { method: .Put, path: "/me/player/play", body: std.json.encode(PlayFrom { uris: uris.clone(), position_ms: ms }) }
+}
+/// Plays `uris` from `track`, `ms` in, with what's before it there to go back to.
+pub fn play_among(uris: Vec<str>, track: str, ms: u64) -> Call {
+    Call { method: .Put, path: "/me/player/play", body: std.json.encode(PlayUrisAt { uris: uris.clone(), offset: Offset { uri: track.clone() }, position_ms: ms }) }
 }
 /// Plays `context` from `track`, `ms` in.
 pub fn play_in(context: str, track: str, ms: u64) -> Call {

@@ -10,6 +10,13 @@ namespace strum.sim
 /// `spotify:track:x` to `x`.
 pub fn tail_id(uri: str) -> str { let p = uri.split(":"); if p.len() == 3 { p[2].clone() } else { uri.clone() } }
 
+/// What Spotify calls a list of songs played without an album or a playlist. The Web API shows it as
+/// no context at all; Soloist tells its name.
+pub const LOOSE: str = "spotify:webapi:"
+/// Whether Spotify refuses to move what's playing to another speaker, and greys the others out in its
+/// apps. Seen of such a list with Soloist 2.1.1.11: `transferring_playback` is among the disallowed.
+pub fn stuck(p: Player) -> bool { !p.device.is_empty() && p.context.starts_with(LOOSE) }
+
 /// The track ids a context plays, in order.
 pub fn Sim.context_tracks(s: Sim, uri: str) -> Vec<str> {
     let id = tail_id(uri)
@@ -74,6 +81,7 @@ pub fn Sim.command(mut s: Sim, user: str, q: Req) -> Res {
         let .Some(b) = decode_or<MoveBody>(q.text()) else { return problem(400, "Malformed json") }
         if b.device_ids.len() != 1 { return problem(400, "Only one device can be specified") }
         if !s.owns(user, b.device_ids[0]) { return player_error(404, "Device not found", "NO_ACTIVE_DEVICE") }
+        if stuck(p) && p.device != b.device_ids[0] { return player_error(403, "Restriction violated", "UNKNOWN") }
         p.device = b.device_ids[0].clone()
         if (b.play ?? false) && p.list.len() > 0 { p.playing = true }
         p.since = s.now
@@ -98,7 +106,7 @@ pub fn Sim.command(mut s: Sim, user: str, q: Req) -> Res {
                 else if b.uris is .Some(us) {
                     // Soloist's own way in comes without headers, and takes episodes.
                     if q.path.ends_with("/play") && q.headers.len() > 0 { for u in us { if u.contains(":episode:") && s.db.trips("web-talk") { return problem(400, "Unsupported uri kind: episode") } } }
-                    p.context = ""
+                    p.context = "${LOOSE}${id_for(q.text())}"
                     p.list = []
                     for u in us { p.list.push(tail_id(u)) }
                 }

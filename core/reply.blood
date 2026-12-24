@@ -71,8 +71,18 @@ pub fn seek_one(mut s: State, art: str, px: u64) {
     s.asks.push(Ask { want: .Cover(art.clone(), px), call: strum.wire.get(art) })
 }
 
-priv fn now_playing(mut s: State, body: str) fails { std.json.Bad } {
+/// Passes over an answer that may be from before another speaker took over. The next one counts.
+priv fn ask_later(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.yielded = false
+    cmds.after(std.time.millis(2000), .Poll)
+}
+priv fn now_playing(mut s: State, body: str, mut cmds: ui.Cmds<Msg>) fails { std.json.Bad } {
     let p = std.json.decode<strum.wire.Player>(body)?
+    if s.yielded {
+        let ours = if p.device is .Some(d) { if d.id is .Some(id) { id == s.me } else { false } } else { false }
+        if ours { ask_later(mut s, mut cmds); return }
+        s.yielded = false
+    }
     s.playing = if p.is_playing is .Some(on) { on } else { false }
     s.base_ms = if p.progress_ms is .Some(ms) { ms } else { 0 }
     s.at_ns = s.now_ns
@@ -101,7 +111,7 @@ priv fn now_playing(mut s: State, body: str) fails { std.json.Bad } {
 
 priv fn land(mut s: State, want: Want, body: str, mut cmds: ui.Cmds<Msg>) fails { std.json.Bad } {
     match want {
-        .Player => if !s.settling && !s.here { now_playing(mut s, body)? }
+        .Player => if !s.settling && !s.here { now_playing(mut s, body, mut cmds)? }
         .Queue => {
             let q = std.json.decode<strum.wire.Queue>(body)?
             let songs: Vec<Song> = []
@@ -223,7 +233,7 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
         // 204 is Spotify's "nothing is playing".
         if body.is_empty() {
             // So the next song plays here.
-            if want is .Player && !s.here && !s.settling { s.here = true; s.playing = false; s.speaker = HERE }
+            if want is .Player && !s.here && !s.settling { if s.yielded { ask_later(mut s, mut cmds) } else { s.here = true; s.playing = false; s.speaker = HERE } }
             return
         }
         try { land(mut s, want, body, mut cmds)? } catch { std.json.Bad { .. } => s.say("Spotify sent something Strum can't read", mut cmds) }
@@ -237,6 +247,10 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
     if want is .Told(call) {
         if s.here && s.starting {
             s.settling = false
+            // Trying again now could take the sound back from another speaker.
+            if s.lost { s.pending = .Some(call.clone()); return }
+            // A list that's no album or playlist can't be moved over, but it can be put on here.
+            if status == 403 && call.path == "/me/player" && s.song is .Some(_) { start(mut s, whole(s), mut cmds); return }
             // A computer that has just come up takes Spotify a moment to notice.
             if status == 404 && s.tries < 8 {
                 s.tries += 1

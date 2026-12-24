@@ -243,13 +243,17 @@ pub fn Sim.api(mut s: Sim, q: Req) -> Res {
             j.b("shuffle_state", p.shuffle); j.b("smart_shuffle", false); j.s("repeat_state", p.repeat)
             j.n("timestamp", s.now)
             j.key("context")
-            if p.context.is_empty() { j.nil() } else { j.obj(); j.s("uri", p.context); j.end() }
+            if p.context.is_empty() || p.context.starts_with(LOOSE) { j.nil() } else { j.obj(); j.s("uri", p.context); j.end() }
             j.n("progress_ms", p.ms)
             j.key("item")
             let speech = if p.at < p.list.len() { s.db.talks.get(p.list[p.at]) is .Some(_) } else { false }
             // Episodes are only shown to those who say they know them.
             if p.at < p.list.len() && (!speech || q.arg("additional_types").contains("episode")) { s.track(mut j, p.list[p.at], true) } else { j.nil() }
             j.s("currently_playing_type", if speech { "episode" } else { "track" }); j.b("is_playing", p.playing)
+            j.key("actions"); j.obj(); j.key("disallows"); j.obj()
+            j.b(if p.playing { "resuming" } else { "pausing" }, true)
+            if stuck(p) { j.b("transferring_playback", true) }
+            j.end(); j.end()
             j.end()
         },
         "/v1/search" => {

@@ -133,6 +133,10 @@ pub enum Msg {
     Late(u64)
     /// Ask again for what this computer wasn't ready to play.
     Again(u64)
+    /// Soloist said a while ago that another speaker took over. If it still stands, it's true.
+    Lost(u64)
+    /// A list has been stopped for a while: if it still is, the account's other speakers can have their turn.
+    Free(u64)
     ToastDone(u64)
     SignOut
     Quit
@@ -244,6 +248,20 @@ pub struct State {
     pub starting: bool = false
     pub start_no: u64 = 0
     pub tries: u64 = 0
+    /// While a song was being started, Soloist said another speaker took over. It says so for a moment
+    /// on some starts too, so this waits to be sure; until then nothing more is asked for.
+    pub lost: bool = false
+    pub lost_no: u64 = 0
+    /// Another speaker just took over: Spotify's first answer may be from before it.
+    pub yielded: bool = false
+    /// Soloist plays a list that's no album or playlist. As long as it's the speaker in use Spotify won't
+    /// transfer such a list, and its apps grey out every other device.
+    pub loose: bool = false
+    /// That list isn't playing, and since when, by number.
+    pub idle: bool = false
+    pub idle_no: u64 = 0
+    /// Soloist was told to stop being the speaker in use. What it had goes on from here all the same.
+    pub freed: bool = false
     /// The song that was on before: late news of it is no news.
     pub leaving: str = ""
     pub queue_asked: bool = false

@@ -35,6 +35,9 @@ sh share/install.sh        # to ~/.local
 2. Strum fetches Soloist (about 15 MB) and starts it.
 3. In Spotify on a phone or laptop on the same Wi-Fi, play something and choose "Strum" in the list of devices.
 
+While Strum plays songs that aren't in an album or a playlist (Liked Songs, a search, a podcast), Spotify's own apps grey out
+the other devices. Pause for five seconds and they can be picked again, or choose the speaker in Strum.
+
 Soloist, its key and its cache (500 MB at most) are in `~/.local/share/strum`. It wants glibc 2.38 or newer. Each build
 of it works for 90 days; Strum fetches the next one by itself.
 
