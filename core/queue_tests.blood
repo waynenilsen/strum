@@ -258,6 +258,20 @@ test "a shuffled playlist goes on within the playlist, and so does its queue" {
     assert asked(s).contains(r#"{"uris":["t9"]"#)
 }
 
+test "picked as the speaker with nothing on, the first tap on play puts the song on" {
+    let s = five()
+    ready(mut s, .Top, 1)
+    says(mut s, ACTIVE)
+    says(mut s, "{\"type\":\"playback_state\",\"status\":\"stopped\",\"is_active\":true}")
+    settle(mut s)
+    let _ = told(mut s)
+    tap(mut s, .Toggle)
+    assert !told(mut s).contains("{play}") && asked(s).starts_with(r#"/me/player/play?device_id=me {"uris":["t1","t2","t3","t4"]"#)
+    says(mut s, snap("t1", "playing", 0))
+    tap(mut s, .Toggle)
+    assert told(mut s).contains("{pause}")
+}
+
 test "a song added by hand goes on by itself, since the playlist doesn't have it" {
     let s = five()
     s.context = "spotify:playlist:p"

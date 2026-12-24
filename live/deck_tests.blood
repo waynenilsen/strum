@@ -364,3 +364,16 @@ test "one left over from a Strum that was cut off is stopped first" {
         assert on(w) { mut w => w.signals.len() == 1 }
     }
 }
+test "picked while nothing was on, the first tap on play is heard" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        strum.ready(mut r.s, .Found, 1)
+        assert r.s.loaded && sounding(w) == "silent"
+        r.does(.Toggle)
+        r.run(w, 2000)
+        assert r.s.playing && sounding(w) == "here ${id("Hungarian Dance No. 5")}"
+    }
+}

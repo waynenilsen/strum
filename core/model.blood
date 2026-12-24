@@ -260,6 +260,8 @@ pub struct State {
     /// That list isn't playing, and since when, by number.
     pub idle: bool = false
     pub idle_no: u64 = 0
+    /// Soloist is the speaker in use, but nothing has been put on there yet, so there's nothing it could go on with.
+    pub bare: bool = false
     /// Soloist was told to stop being the speaker in use. What it had goes on from here all the same.
     pub freed: bool = false
     /// The song that was on before: late news of it is no news.

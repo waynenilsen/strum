@@ -101,7 +101,7 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
                 s.orders.push(.Say(deck_do("get_state")))
                 if s.pending is .Some(_) { cmds.after(std.time.millis(1000), .Again(s.start_no)) }
             }
-            if !s.loaded { s.yielded = false; s.freed = false; s.loaded = true; s.here = true; s.speaker = HERE; for m in ["get_state", "get_queue"] { s.orders.push(.Say(deck_do(m))) } }
+            if !s.loaded { s.yielded = false; s.freed = false; s.loaded = true; s.bare = true; s.here = true; s.speaker = HERE; for m in ["get_state", "get_queue"] { s.orders.push(.Say(deck_do(m))) } }
         } else if !on && s.loaded && !s.lost {
             // Another speaker took over.
             if !s.starting { give_way(mut s) } else {
@@ -118,6 +118,7 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
     if f.context is .Some(from) { s.loose = text(from.uri).starts_with(LOOSE) }
     if f.item is .Some(t) {
         if move song_from(t) is .Some(x) {
+            s.bare = false
             let now = if s.song is .Some(old) { old.uri.clone() } else { "" }
             if x.uri != now {
                 if uninvited(mut s, x.uri) { if text(f.status) == "playing" { s.orders.push(.Say(deck_do("pause"))) }; return }

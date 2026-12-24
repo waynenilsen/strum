@@ -36,6 +36,8 @@ fn quiet(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.settling = true
     cmds.after(std.time.millis(900), .Settle(s.settle_no))
 }
+/// Whether Soloist has something on that it can go on with.
+fn has_it(s: State) -> bool { s.here && s.loaded && !s.bare }
 fn tell_deck(mut s: State, move text: str) { if s.deck is .Ready { s.orders.push(.Say(move text)) } }
 
 /// Starts music: on the speaker in use, or here once Soloist is ready for it.
@@ -263,11 +265,11 @@ fn go_to(mut s: State, ms: u64, mut cmds: ui.Cmds<Msg>) {
     s.base_ms = ms
     s.at_ns = s.now_ns
     if s.demo { return }
-    if s.here { if s.loaded { tell_deck(mut s, deck_seek(ms)); quiet(mut s, mut cmds) } } else { tell(mut s, strum.wire.seek(ms), mut cmds) }
+    if s.here { if has_it(s) { tell_deck(mut s, deck_seek(ms)); quiet(mut s, mut cmds) } } else { tell(mut s, strum.wire.seek(ms), mut cmds) }
 }
 
 fn play_next(mut s: State, song: Song, mut cmds: ui.Cmds<Msg>) {
-    if s.here { if s.loaded { tell_deck(mut s, deck_add(song.uri)) } } else { ask(mut s, .Nothing, strum.wire.enqueue(song.uri)) }
+    if s.here { if has_it(s) { tell_deck(mut s, deck_add(song.uri)) } } else { ask(mut s, .Nothing, strum.wire.enqueue(song.uri)) }
     let rest = std.mem.take(mut s.queue)
     s.queue.push(song.clone())
     for q in rest { s.queue.push(q.clone()) }
@@ -305,7 +307,7 @@ priv fn play_from(mut s: State, l: List, at: u64, mut cmds: ui.Cmds<Msg>) {
     s.playing = true
     if s.demo { return }
     // A short way ahead is as good as pressing next that often, and what follows stays as it was.
-    if ahead && s.here && s.loaded && at < 10 { for _ in 0..at + 1 { tell_deck(mut s, deck_do("skip_next")) }; quiet(mut s, mut cmds); return }
+    if ahead && has_it(s) && at < 10 { for _ in 0..at + 1 { tell_deck(mut s, deck_do("skip_next")) }; quiet(mut s, mut cmds); return }
     // Within an album or a playlist Spotify knows what follows, however long it is.
     let known = false
     for x in s.list { if x.uri == s.lead() { known = true; break } }
@@ -325,7 +327,7 @@ fn lineup(s: State) -> Vec<str> {
 /// Going back restarts the song unless it had only just begun.
 fn skip(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
     let past = s.position()
-    let on = s.here && s.loaded
+    let on = has_it(s)
     s.mine.chosen = ""
     if ahead {
         if s.song is .Some(x) { s.mine.tally.hop = past * 100 < x.ms * 85 }
@@ -489,7 +491,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.playing { ease_back(mut s, mut cmds) }
             if s.demo { return }
             if s.here {
-                if s.loaded { tell_deck(mut s, deck_do(if s.playing { "play" } else { "pause" })); quiet(mut s, mut cmds) }
+                if has_it(s) { tell_deck(mut s, deck_do(if s.playing { "play" } else { "pause" })); quiet(mut s, mut cmds) }
                 else if s.playing { start_over(mut s, mut cmds) }
                 else { s.pending = .None; s.starting = false; s.waiting = false; s.start_no += 1; tell_deck(mut s, deck_do("pause")) }
                 return
