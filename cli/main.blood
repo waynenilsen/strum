@@ -106,7 +106,7 @@ priv fn wait(l: strum.live.Live, keys: bool, ms: u64) -> bool needs { std.sys.Po
     try {
         let p = std.sys.Poll.open()?
         defer std.sys.Poll.close(mut p) ?? ()
-        std.sys.Poll.register(mut p, l.screen.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        std.sys.Poll.register(mut p, l.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
         if keys { std.sys.Poll.register(mut p, 0i32, std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))? }
         let events: Vec<std.sys.PollEvent> = []
         let _ = std.sys.Poll.wait(mut p, mut events, .Some(ms * 1000000))?

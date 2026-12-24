@@ -100,7 +100,7 @@ priv fn hang_up(mut wires: Vec<Wire>) needs { std.sys.Net } {
 }
 
 /// Makes sure there is a signed-in connection.
-priv fn Live.connect(l: Live, mut o: Loader, mut wires: Vec<Wire>) needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { LoadError } {
+priv fn Live.connect(l: Live, mut o: Loader, mut wires: Vec<Wire>) needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { LoadError } {
     if wires.len() > 0 { return }
     let points = l.points(mut o)
     let key: [u8] = if l.sim.is_empty() { strum.play.SERVER_KEY } else { strum.play.SIM_KEY }
@@ -124,7 +124,7 @@ priv fn Live.connect(l: Live, mut o: Loader, mut wires: Vec<Wire>) needs { http.
 }
 
 /// Handshake and sign-in on a new connection. False to try again elsewhere.
-priv fn Live.enter(l: Live, mut o: Loader, mut w: Wire) -> bool needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { LoadError } {
+priv fn Live.enter(l: Live, mut o: Loader, mut w: Wire) -> bool needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { LoadError } {
     let until = wall_ms() + 8000
     let open = false
     while !open {
@@ -171,7 +171,7 @@ priv fn Live.enter(l: Live, mut o: Loader, mut w: Wire) -> bool needs { http.Cli
 const SIGN_IN: str = "Sign in to Spotify first"
 const PREMIUM: str = "Playing here needs Spotify Premium"
 
-priv fn Live.key(l: Live, mut o: Loader, mut wires: Vec<Wire>, cut: strum.play.Cut) -> [u8; 16] needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { LoadError } {
+priv fn Live.key(l: Live, mut o: Loader, mut wires: Vec<Wire>, cut: strum.play.Cut) -> [u8; 16] needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { LoadError } {
     for _ in 0..2u64 {
         l.connect(mut o, mut wires)?
         o.asks += 1u32
@@ -237,7 +237,7 @@ priv fn Live.tokens(l: Live, mut o: Loader) needs { http.Client, std.sys.Clock }
 }
 
 /// Calls a playback service, with fresh tokens if the old ones are turned down.
-priv fn Live.service(l: Live, mut o: Loader, path: str, body: Vec<u8>) -> Vec<u8> needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { LoadError } {
+priv fn Live.service(l: Live, mut o: Loader, path: str, body: Vec<u8>) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { LoadError } {
     for go in 0..4u64 {
         l.tokens(mut o)?
         let url = "${o.base}${path}"
@@ -255,7 +255,7 @@ priv fn Live.service(l: Live, mut o: Loader, path: str, body: Vec<u8>) -> Vec<u8
     fail LoadError.Gone
 }
 
-priv fn Live.locate(l: Live, mut o: Loader, file: Vec<u8>) -> Vec<str> needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { LoadError } {
+priv fn Live.locate(l: Live, mut o: Loader, file: Vec<u8>) -> Vec<str> needs { http.Client, std.sys.Clock } fails { LoadError } {
     let b = l.service(mut o, "/storage-resolve/files/audio/interactive/${strum.play.hex(file)}", [])?
     let urls = strum.play.addresses(b) ?? Vec.new<str>()
     if urls.len() == 0 { fail LoadError.Unplayable { why: "This song isn’t available to you" } }
@@ -263,7 +263,7 @@ priv fn Live.locate(l: Live, mut o: Loader, file: Vec<u8>) -> Vec<str> needs { h
 }
 
 /// Reads part of the file and decrypts it.
-priv fn Live.range(l: Live, mut o: Loader, mut f: Fetch, at: u64, n: u64) -> Vec<u8> needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { LoadError } {
+fn Live.range(l: Live, mut o: Loader, mut f: Fetch, at: u64, n: u64) -> Vec<u8> needs { http.Client, std.sys.Clock } fails { LoadError } {
     for go in 0..5u64 {
         let url = f.urls[go % f.urls.len()].clone()
         let (status, size, data) = try {
@@ -287,8 +287,8 @@ priv fn Live.range(l: Live, mut o: Loader, mut f: Fetch, at: u64, n: u64) -> Vec
 
 priv fn Live.stopped(l: Live, no: u64) -> bool { l.desk.with { mut d => d.quit || (d.cur.no != no && d.after.no != no) } }
 
-priv fn Live.prepare(l: Live, mut o: Loader, mut wires: Vec<Wire>, no: u64, uri: str) -> Fetch
-    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { LoadError } {
+fn Live.prepare(l: Live, mut o: Loader, mut wires: Vec<Wire>, no: u64, uri: str) -> Fetch
+    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { LoadError } {
     l.connect(mut o, mut wires)?
     let place = if o.country.is_empty() { "US" } else { o.country.clone() }
     let about = l.service(mut o, "/extended-metadata/v0/extended-metadata?product=0&country=${place}&salt=${no}", strum.play.ask_track(uri))?
@@ -300,7 +300,7 @@ priv fn Live.prepare(l: Live, mut o: Loader, mut wires: Vec<Wire>, no: u64, uri:
 }
 
 /// Finds a page that starts at or just before `ms`, by asking for a few small stretches of the file.
-priv fn Live.spot(l: Live, mut o: Loader, mut f: Fetch, rate: u64, ms: u64) -> u64 needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { LoadError } {
+fn Live.spot(l: Live, mut o: Loader, mut f: Fetch, rate: u64, ms: u64) -> u64 needs { http.Client, std.sys.Clock } fails { LoadError } {
     let goal = ms * rate / 1000
     let total = std.num.max(f.cut.ms * rate / 1000, 1)
     let (lo, lo_at, hi, hi_at) = (strum.play.FRONT, 0u64, f.size, total)
@@ -324,7 +324,7 @@ priv fn Live.spot(l: Live, mut o: Loader, mut f: Fetch, rate: u64, ms: u64) -> u
 }
 
 /// Fetches the next stretch of `f` onto its reel.
-priv fn Live.pull(l: Live, mut o: Loader, mut f: Fetch, from_ms: u64) needs { http.Client, std.sys.Clock, std.tasks.Tasks, std.sys.Net } fails { LoadError } {
+priv fn Live.pull(l: Live, mut o: Loader, mut f: Fetch, from_ms: u64) needs { http.Client, std.sys.Clock, std.sys.Net } fails { LoadError } {
     let headers = f.at == 0 && from_ms > 0
     let n = if headers { 32768 } else { CHUNK }
     let at = f.at
@@ -354,67 +354,73 @@ priv fn Live.pull(l: Live, mut o: Loader, mut f: Fetch, from_ms: u64) needs { ht
     l.air.ring()
 }
 
-priv struct Look { quit: bool, no: u64, uri: str, from: u64, held: u64, whole: bool, next: str, after: u64, after_held: u64, after_whole: bool, on: bool }
+priv struct Look { no: u64, uri: str, from: u64, held: u64, whole: bool, next: str, after: u64, after_held: u64, after_whole: bool, on: bool }
+
+/// What the loading thread keeps from one step to the next.
+priv struct Feeder { o: Loader = Loader {}, now: Option<Fetch> = .None, soon: Option<Fetch> = .None }
 
 /// Runs until told to quit.
-pub fn Live.loading(l: Live) needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } {
-    let o = Loader {}
+pub fn Live.loading(l: Live) needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let k = Feeder {}
     let wires = Vec.new_linear<Wire>()
     defer wires.drain_with { move w =>
         let Wire { fd, .. } = move w
         std.sys.Net.close(move fd) ?? ()
     }
-    let now: Option<Fetch> = .None
-    let soon: Option<Fetch> = .None
-    loop {
-        l.load.hush()
-        let s = l.desk.with { mut d => Look {
-            quit: d.quit, no: d.cur.no, uri: d.cur.uri.clone(), from: d.cur.from_ms, held: d.cur.held, whole: d.cur.whole
-            next: d.next.clone(), after: d.after.no, after_held: d.after.held, after_whole: d.after.whole, on: d.session.on()
-        } }
-        if s.quit { return }
-        if !s.on && wires.len() > 0 { hang_up(mut wires); o = Loader {}; now = .None; soon = .None }
-        if s.no != 0 && !s.uri.is_empty() && !s.whole && s.held < AHEAD {
-            try {
-                let f = l.fetch_for(mut o, mut wires, now, soon, s.no, s.uri)?
-                now = .Some(f.clone())
-                l.pull(mut o, mut f, s.from)?
-                now = .Some(f)
-            } catch {
-                e => l.failed(e, s.no, s.uri),
-            }
-            continue
-        }
-        if s.whole && !s.next.is_empty() && s.after == 0 {
-            l.desk.with { mut d => if d.cur.no == s.no && d.after.no == 0 && d.next == s.next { d.count += 1; d.after = Reel { no: d.count, uri: s.next.clone() } } }
-            continue
-        }
-        if s.after != 0 && !s.after_whole && s.after_held < AHEAD_NEXT {
-            try {
-                let f = l.fetch_for(mut o, mut wires, soon, now, s.after, s.next)?
-                soon = .Some(f.clone())
-                l.pull(mut o, mut f, 0)?
-                soon = .Some(f)
-            } catch {
-                e => l.failed(e, s.after, s.next),
-            }
-            continue
-        }
+    while !(l.desk.with { mut d => d.quit }) {
+        if l.load_more(mut k, mut wires) { continue }
         // Nothing to do until a bell or the access point says otherwise.
         try { l.idle(mut wires)? } catch { _ => hang_up(mut wires) }
     }
 }
 
+/// Does the most pressing piece of loading. False when there is none.
+fn Live.load_more(l: Live, mut k: Feeder, mut wires: Vec<Wire>) -> bool needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    l.load.hush()
+    let s = l.desk.with { mut d => Look {
+        no: d.cur.no, uri: d.cur.uri.clone(), from: d.cur.from_ms, held: d.cur.held, whole: d.cur.whole
+        next: d.next.clone(), after: d.after.no, after_held: d.after.held, after_whole: d.after.whole, on: d.session.on()
+    } }
+    if !s.on && wires.len() > 0 { hang_up(mut wires); k = Feeder {} }
+    if s.no != 0 && !s.uri.is_empty() && !s.whole && s.held < AHEAD {
+        try {
+            let f = l.fetch_for(mut k.o, mut wires, k.now, k.soon, s.no, s.uri)?
+            k.now = .Some(f.clone())
+            l.pull(mut k.o, mut f, s.from)?
+            k.now = .Some(f)
+        } catch {
+            e => l.failed(e, s.no, s.uri),
+        }
+        return true
+    }
+    if s.whole && !s.next.is_empty() && s.after == 0 {
+        l.desk.with { mut d => if d.cur.no == s.no && d.after.no == 0 && d.next == s.next { d.count += 1; d.after = Reel { no: d.count, uri: s.next.clone() } } }
+        return true
+    }
+    if s.after != 0 && !s.after_whole && s.after_held < AHEAD_NEXT {
+        try {
+            let f = l.fetch_for(mut k.o, mut wires, k.soon, k.now, s.after, s.next)?
+            k.soon = .Some(f.clone())
+            l.pull(mut k.o, mut f, 0)?
+            k.soon = .Some(f)
+        } catch {
+            e => l.failed(e, s.after, s.next),
+        }
+        return true
+    }
+    false
+}
+
 /// The fetch already under way for this reel, one for the same track to start over from, or a new one.
 priv fn Live.fetch_for(l: Live, mut o: Loader, mut wires: Vec<Wire>, a: Option<Fetch>, b: Option<Fetch>, no: u64, uri: str) -> Fetch
-    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { LoadError } {
+    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { LoadError } {
     if a is .Some(f) { if f.no == no { return f.clone() } }
     if b is .Some(f) { if f.no == no { return f.clone() } }
     if a is .Some(f) { if f.uri == uri { let g = f.clone(); g.no = no; g.at = 0; return g } }
     l.prepare(mut o, mut wires, no, uri)?
 }
 
-priv fn Live.idle(l: Live, mut wires: Vec<Wire>) needs { std.sys.Net, std.sys.Poll } fails { LoadError, std.sys.IoError } {
+fn Live.idle(l: Live, mut wires: Vec<Wire>) needs { std.sys.Net, std.sys.Poll } fails { LoadError, std.sys.IoError } {
     let p = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut p) ?? ()
     std.sys.Poll.register(mut p, l.load.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?

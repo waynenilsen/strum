@@ -100,9 +100,9 @@ priv fn Mix.decode(mut m: Mix) -> bool {
     more
 }
 
-priv fn Live.open_out(l: Live) -> Out needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+priv fn Live.open_out(l: Live) -> Out needs { std.sys.Unix, std.sys.Fs } fails { std.sys.IoError } {
     let key = l.cookie()
-    let fd = try { std.os.unix_connect(l.speaker)? } catch { std.os.Errno { code } => fail std.sys.io(.Other { code }, l.speaker) }
+    let fd = std.sys.Unix.connect(l.speaker)?
     Out { fd: move fd, pulse: strum.play.Pulse.new(key) }
 }
 priv fn shut(mut outs: Vec<Out>) needs { std.sys.Net } {
@@ -121,74 +121,88 @@ priv fn Out.flush(mut o: Out) needs { std.sys.Net } fails { std.sys.IoError } {
 
 const NO_SOUND: str = "No sound: PipeWire or PulseAudio isn’t running"
 
-priv struct View { quit: bool, no: u64, uri: str, from: u64, playing: bool, volume: f32, whole: bool, piece: Option<Piece> }
+priv struct View { no: u64, uri: str, from: u64, playing: bool, volume: f32, whole: bool, piece: Option<Piece> }
+
+/// What the sound thread keeps from one step to the next.
+priv struct Player {
+    m: Mix = Mix {}
+    /// The decoder has run out of file.
+    hungry: bool = false
+    was_playing: bool = false
+}
 
 /// Runs until told to quit.
-pub fn Live.sounding(l: Live) needs { std.sys.Net, std.os.Libc, std.sys.Poll, std.sys.Fs } {
-    let m = Mix {}
+pub fn Live.sounding(l: Live) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs } {
+    let k = Player {}
     let outs = Vec.new_linear<Out>()
     defer outs.drain_with { move o =>
         let Out { fd, .. } = move o
         std.sys.Net.close(move fd) ?? ()
     }
-    let hungry = false
-    let was_playing = false
-    loop {
-        l.air.hush()
-        let v = l.desk.with { mut d =>
-            let piece: Option<Piece> = .None
-            let same = d.cur.no == m.no
-            if (hungry || !same) && d.cur.pieces.len() > 0 {
-                let all = std.mem.take(mut d.cur.pieces)
-                let rest: Vec<Piece> = []
-                let first = true
-                for p in all { if first { piece = .Some(p.clone()); first = false } else { rest.push(p.clone()) } }
-                d.cur.pieces = rest
-                if piece is .Some(p) { d.cur.held -= std.num.min(d.cur.held, p.data.len()) }
-            }
-            View { quit: d.quit, no: d.cur.no, uri: d.cur.uri.clone(), from: d.cur.from_ms, playing: d.playing, volume: d.volume, whole: d.cur.whole, piece }
-        }
-        if v.quit { return }
-        if v.no != m.no {
-            // A new order cuts off whatever was sounding, unless that had ended by itself.
-            if outs.len() > 0 && !(m.ended && v.no == 0) { if outs[0].pulse.live { outs[0].pulse.flush() } }
-            if !(m.ended && v.no == 0) { m.start(v.no, v.uri, v.from) }
-            hungry = true
-        }
-        if v.piece is .Some(p) {
-            m.song.feed(p.data)
-            if p.headers {
-                while !m.song.ready() && m.decode() {}
-                m.song.jump()
-            }
-            hungry = false
-            // Room for more: let the loader know.
-            l.load.ring()
-        }
-        let r = try { l.mix(mut m, mut outs, v, mut hungry)?; true } catch { std.sys.IoError { .. } => false }
-        if !r {
-            shut(mut outs)
-            m.rate = 0
-            l.stop()
-            l.tell(.Trouble(NO_SOUND))
-            continue
-        }
-        if m.told && v.playing != was_playing { l.tell(.At { uri: m.uri.clone(), ms: m.heard(), playing: v.playing }) }
-        was_playing = v.playing
-        if hungry && (l.desk.with { mut d => d.cur.no != m.no || d.cur.pieces.len() > 0 }) { continue }
-        if !(v.piece is .None) { continue }
-        try { l.listen(mut m, mut outs, v)? } catch { std.sys.IoError { .. } => {
-            shut(mut outs)
-            m.rate = 0
-            let on = l.desk.with { mut d => d.playing }
-            l.stop()
-            if on { l.tell(.Trouble(NO_SOUND)) }
-        } }
+    while !(l.desk.with { mut d => d.quit }) {
+        if l.sound_more(mut k, mut outs) { continue }
+        try { l.listen(mut k.m, mut outs)? } catch { std.sys.IoError { .. } => l.mute(mut k.m, mut outs) }
     }
+}
+/// The sound server has gone.
+fn Live.mute(l: Live, mut m: Mix, mut outs: Vec<Out>) needs { std.sys.Net } {
+    shut(mut outs)
+    m.rate = 0
+    let on = l.desk.with { mut d => d.playing }
+    l.stop()
+    if on { l.tell(.Trouble(NO_SOUND)) }
+}
+
+/// Follows the latest orders and sends what the server wants. False when it's time to wait.
+fn Live.sound_more(l: Live, mut k: Player, mut outs: Vec<Out>) -> bool needs { std.sys.Net, std.sys.Unix, std.sys.Fs } {
+    l.air.hush()
+    let v = l.desk.with { mut d =>
+        let piece: Option<Piece> = .None
+        let same = d.cur.no == k.m.no
+        if (k.hungry || !same) && d.cur.pieces.len() > 0 {
+            let all = std.mem.take(mut d.cur.pieces)
+            let rest: Vec<Piece> = []
+            let first = true
+            for p in all { if first { piece = .Some(p.clone()); first = false } else { rest.push(p.clone()) } }
+            d.cur.pieces = rest
+            if piece is .Some(p) { d.cur.held -= std.num.min(d.cur.held, p.data.len()) }
+        }
+        View { no: d.cur.no, uri: d.cur.uri.clone(), from: d.cur.from_ms, playing: d.playing, volume: d.volume, whole: d.cur.whole, piece }
+    }
+    if v.no != k.m.no {
+        // A new order cuts off whatever was sounding, unless that had ended by itself.
+        if !(k.m.ended && v.no == 0) {
+            if outs.len() > 0 { if outs[0].pulse.live { outs[0].pulse.flush() } }
+            k.m.start(v.no, v.uri, v.from)
+        }
+        k.hungry = true
+    }
+    if v.piece is .Some(p) {
+        k.m.song.feed(p.data)
+        if p.headers {
+            while !k.m.song.ready() && k.m.decode() {}
+            k.m.song.jump()
+        }
+        k.hungry = false
+        // Room for more: let the loader know.
+        l.load.ring()
+    }
+    let r = try { l.mix(mut k.m, mut outs, v, mut k.hungry)?; true } catch { std.sys.IoError { .. } => false }
+    if !r {
+        shut(mut outs)
+        k.m.rate = 0
+        l.stop()
+        l.tell(.Trouble(NO_SOUND))
+        return true
+    }
+    if k.m.told && v.playing != k.was_playing { l.tell(.At { uri: k.m.uri.clone(), ms: k.m.heard(), playing: v.playing }) }
+    k.was_playing = v.playing
+    if v.piece is .Some(_) { return true }
+    k.hungry && (l.desk.with { mut d => d.cur.no != k.m.no || d.cur.pieces.len() > 0 })
 }
 
 /// Decodes and sends as much as the server wants.
-priv fn Live.mix(l: Live, mut m: Mix, mut outs: Vec<Out>, v: View, mut hungry: bool) needs { std.sys.Net, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+priv fn Live.mix(l: Live, mut m: Mix, mut outs: Vec<Out>, v: View, mut hungry: bool) needs { std.sys.Net, std.sys.Unix, std.sys.Fs } fails { std.sys.IoError } {
     if v.no == 0 || m.no != v.no { return }
     loop {
         if m.left() == 0 {
@@ -266,14 +280,14 @@ priv fn Live.turn(l: Live, mut m: Mix, mut outs: Vec<Out>) needs { std.sys.Net }
 }
 
 /// Sleeps until the server wants more, or a bell rings.
-priv fn Live.listen(l: Live, mut m: Mix, mut outs: Vec<Out>, v: View) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn Live.listen(l: Live, mut m: Mix, mut outs: Vec<Out>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let p = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut p) ?? ()
     std.sys.Poll.register(mut p, l.air.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     if outs.len() > 0 { std.sys.Poll.register(mut p, outs[0].fd.borrow().raw_fd(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))? }
     let events: Vec<std.sys.PollEvent> = []
     // With nothing left to play, let the sound card sleep.
-    let resting = v.no == 0 && outs.len() > 0 && !m.corked && m.rate != 0
+    let resting = m.no == 0 && outs.len() > 0 && !m.corked && m.rate != 0
     if std.sys.Poll.wait(mut p, mut events, if resting { .Some(2000000000u64) } else { .None })? == 0 {
         if resting && outs[0].pulse.live { m.corked = true; outs[0].pulse.pause(true); outs[0].flush()? }
         return

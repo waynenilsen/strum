@@ -96,7 +96,7 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
         if session.on() { s.load() }
         let code = show(l, mut s)
         l.quit()
-        keep(l, s.volume)
+        l.remember((s.volume * 100.0 + 0.5).to_u64())
         // The window is gone, and nothing unfinished is worth keeping the process for.
         std.sys.Process.exit(code)
         std.tasks.Task.join_ok(move a)
@@ -107,13 +107,6 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
         std.tasks.Task.join_ok(move f)
         code
     }
-}
-
-/// Remembers how loud it was.
-priv fn keep(l: strum.live.Live, volume: f32) needs { std.sys.Fs } {
-    let pct = (volume * 100.0 + 0.5).to_u64()
-    let now = l.desk.with { mut d => d.session.loud = .Some(pct); d.session.clone() }
-    strum.live.save(l.path, now) ?? ()
 }
 
 priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, std.sys.Fs, ui.WindowHost } {
@@ -127,7 +120,7 @@ priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, 
         let more = r.next(mut s,
             { s, mut sh =>
                 sh.window(.Main, "Strum", 412.0, 860.0)
-                sh.fd(l.screen.fd(), .Wake)
+                sh.fd(l.fd(), .Wake)
                 if s.playing && !s.waiting { sh.every("second", std.time.millis(1000), .Second) }
                 // Networks come and go: keep trying without being asked.
                 if !s.cut.is_empty() { sh.every("retry", std.time.millis(15000), .Retry) }

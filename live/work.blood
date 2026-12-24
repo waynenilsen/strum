@@ -14,7 +14,7 @@ priv fn request(method: str, url: str, body: str, token: str) -> http.ClientRequ
 }
 
 /// Status 0 stands for no answer.
-priv fn Live.carry(l: Live, j: Job) -> Done needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+fn Live.carry(l: Live, j: Job) -> Done needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net } {
     let stale = ""
     for go in 0..4u64 {
         let token = ""
@@ -39,7 +39,7 @@ priv fn Live.carry(l: Live, j: Job) -> Done needs { http.Client, std.sys.Clock, 
 }
 
 /// One worker: takes jobs until there will be no more.
-pub fn Live.work(l: Live) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+pub fn Live.work(l: Live) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net } {
     loop {
         let j = try { l.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         let done = l.carry(j)

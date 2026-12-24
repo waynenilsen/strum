@@ -8,17 +8,17 @@ pub const PORT: u16 = 8898u16
 @derive(std.Json) pub struct Session {
     /// The Spotify app this account signed in through.
     pub client: str = ""
-    pub access: str = ""
-    pub refresh: str = ""
+    priv access: str = ""
+    priv refresh: str = ""
     /// Milliseconds since 1970.
-    pub expires: u64 = 0
+    priv expires: u64 = 0
     /// This computer, as Spotify knows it.
     pub device: str = ""
     /// The account's name and the reusable secret for playback, once it has played.
-    pub user: str = ""
-    pub secret: str = ""
+    priv user: str = ""
+    priv secret: str = ""
     /// An access token from a sign-in for playback alone, until it has been used.
-    pub playback: str = ""
+    priv playback: str = ""
     /// How loud it was left, in percent.
     pub loud: Option<u64> = .None
 }
@@ -148,7 +148,7 @@ pub fn Live.finish(l: Live, a: Attempt, code: str, device: str) -> Session needs
 
 /// An access token good for a minute at least, renewed if need be. `stale` is one Spotify just turned
 /// down. Fails `Refused` once the account has to sign in again.
-pub fn Live.access(l: Live, stale: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Net } fails { AuthError } {
+fn Live.access(l: Live, stale: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { AuthError } {
     let s = Session {}
     loop {
         let now = wall_ms()
@@ -207,7 +207,7 @@ pub fn session_path() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) { if !d.is_empty() { return "${d}/strum/session.json" } }
     "${std.sys.Env.var("HOME") ?? "."}/.config/strum/session.json"
 }
-pub fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
     let parts = path.split("/")
     let dir = path[0..path.len() - parts[parts.len() - 1].len() - 1]
     std.sys.Fs.make_dir_all(dir)?
@@ -217,6 +217,11 @@ pub fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError 
 }
 pub fn read(path: str) -> Session needs { std.sys.Fs } {
     try { std.json.decode<Session>(std.text.from_utf8_lossy(std.sys.Fs.read(path)?))? } catch { _ => Session {} }
+}
+/// Remembers how loud it was, in percent.
+pub fn Live.remember(l: Live, loud: u64) needs { std.sys.Fs } {
+    let now = l.desk.with { mut d => d.session.loud = .Some(loud); d.session.clone() }
+    save(l.path, now) ?? ()
 }
 /// Keeps a sign-in made only for playback alongside the main one, for the access point to use once.
 pub fn Live.allow(l: Live, s: Session) needs { std.sys.Fs, std.sys.Net } {

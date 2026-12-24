@@ -195,19 +195,7 @@ priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys
         base: "http://127.0.0.1:${port}", ap: "127.0.0.1:${ap_port}"
         life: std.num.parse_u64(option(args, "--life", "3600")) ?? 3600
     }
-    for a in s.db.audio.all() {
-        for f in a.files {
-            let b = std.sys.Fs.read(f.path)?
-            // Spotify's own first page: the volume adjustment sits at byte 144.
-            let whole: Vec<u8> = []
-            whole.push_bytes("OggS")
-            while whole.len() < strum.play.FRONT { whole.push(0u8) }
-            whole.push_bytes(b)
-            let n = whole.len()
-            strum.play.AudioCipher.new(file_key(f.id)).apply(0, mut whole[0..n])
-            s.files.insert(f.id.clone(), whole)
-        }
-    }
+    s.stock()?
     // Whoever stopped the last server didn't mean this one.
     s.db.put("fault", "stop", "-")
     let home = 0x7f000001u32

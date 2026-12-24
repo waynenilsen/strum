@@ -1,20 +1,21 @@
 /// What the threads share: orders going out from the screen, tracks on their way to the speaker,
 /// and news coming back. Each thread sleeps until its bell rings.
+/// (A bare `fn` is for this package and its tests; what other packages may use is `pub`.)
 namespace strum.live
 
 /// Wakes a thread that is waiting on file descriptors.
-pub struct Bell { priv rung: std.os.Fd, priv heard: std.os.Fd }
+struct Bell { priv rung: std.os.Fd, priv heard: std.os.Fd }
 priv fn Bell.new() -> Bell needs { std.sys.Unix } fails { std.sys.IoError } {
     let (rung, heard) = std.sys.Unix.pair_nonblocking()?
     Bell { rung: move rung, heard: move heard }
 }
-pub fn Bell.ring(b: Bell) needs { std.sys.Net } {
+fn Bell.ring(b: Bell) needs { std.sys.Net } {
     // Full means it's ringing already.
     std.sys.Net.send(b.rung, [1u8]) ?? ()
 }
 /// Readable when it has rung.
-pub fn Bell.fd(b: Bell) -> i32 { b.heard.borrow().raw_fd() }
-pub fn Bell.hush(b: Bell) needs { std.sys.Net } {
+fn Bell.fd(b: Bell) -> i32 { b.heard.borrow().raw_fd() }
+fn Bell.hush(b: Bell) needs { std.sys.Net } {
     let junk = std.bytes.Bytes.new()
     let _ = std.sys.Net.recv_upto(b.heard, mut junk, 4096) ?? 0
 }
@@ -26,23 +27,23 @@ priv fn Bell.close(move b: Bell) needs { std.sys.Net } {
 
 /// A stretch of a track's audio, decrypted.
 @derive(std.Default)
-pub struct Piece {
-    pub data: Vec<u8>
+struct Piece {
+    data: Vec<u8>
     /// Only the headers matter: what follows comes from elsewhere in the file.
-    pub headers: bool = false
+    headers: bool = false
 }
 
 /// One track on its way to the speaker.
 @derive(std.Default)
-pub struct Reel {
+struct Reel {
     /// Tells this playing of the track from every other.
-    pub no: u64 = 0
-    pub uri: str = ""
-    pub from_ms: u64 = 0
-    pub pieces: Vec<Piece> = []
-    pub held: u64 = 0
+    no: u64 = 0
+    uri: str = ""
+    from_ms: u64 = 0
+    pieces: Vec<Piece> = []
+    held: u64 = 0
     /// Everything has been loaded.
-    pub whole: bool = false
+    whole: bool = false
 }
 
 pub enum Event {
@@ -71,37 +72,37 @@ pub struct Job { pub no: u64, pub method: str, pub url: str, pub body: str = "",
 /// An answer. A picture comes as RGBA, `side` across.
 pub struct Done { pub no: u64, pub status: u64, pub body: Vec<u8>, pub side: u64 = 0 }
 
-pub struct Desk {
-    pub quit: bool = false
-    pub session: Session = Session {}
+struct Desk {
+    quit: bool = false
+    session: Session = Session {}
     /// One thread is fetching a new access token; others wait for it.
-    pub renewing: bool = false
+    renewing: bool = false
     /// The sign-in attempt that counts; older ones give up.
-    pub attempt: u64 = 0
-    pub cur: Reel = Reel {}
-    pub after: Reel = Reel {}
-    pub next: str = ""
-    pub count: u64 = 0
-    pub playing: bool = false
-    pub volume: f32 = 0.8f32
-    pub events: Vec<Event> = []
-    pub done: Vec<Done> = []
+    attempt: u64 = 0
+    cur: Reel = Reel {}
+    after: Reel = Reel {}
+    next: str = ""
+    count: u64 = 0
+    playing: bool = false
+    volume: f32 = 0.8f32
+    events: Vec<Event> = []
+    done: Vec<Done> = []
 }
 
 pub struct Live {
     /// Where a simulated Spotify is, or empty for the real one.
-    pub sim: str
-    pub path: str
+    priv sim: str
+    priv path: str
     /// Where the sound server listens, and where its shared secret may be.
-    pub speaker: str
-    pub cookies: Vec<str>
-    pub desk: std.sync.Mutex<Desk>
-    pub screen: Bell
-    pub load: Bell
-    pub air: Bell
-    pub jobs: std.sync.Channel<Job>
+    priv speaker: str
+    priv cookies: Vec<str>
+    priv desk: std.sync.Mutex<Desk>
+    priv screen: Bell
+    priv load: Bell
+    priv air: Bell
+    priv jobs: std.sync.Channel<Job>
     /// Client IDs to sign in through; an empty one is for playback alone.
-    pub doors: std.sync.Channel<str>
+    priv doors: std.sync.Channel<str>
 }
 
 pub fn Live.new(sim: str, path: str, move session: Session) -> Live needs { std.sys.Unix, std.sys.Net, std.sys.Env } fails { std.sys.IoError } {
@@ -124,6 +125,8 @@ pub fn Live.close(move l: Live) needs { std.sys.Net } {
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move doors)
 }
+/// Readable when there is news.
+pub fn Live.fd(l: Live) -> i32 { l.screen.fd() }
 /// Asks every thread to finish.
 pub fn Live.quit(l: Live) needs { std.sys.Net } {
     l.desk.with { mut d => d.quit = true }
@@ -134,15 +137,15 @@ pub fn Live.quit(l: Live) needs { std.sys.Net } {
 }
 
 /// The address of `path` on one of Spotify's hosts, or on the simulator standing in for it.
-pub fn Live.at(l: Live, host: str, path: str) -> str {
+fn Live.at(l: Live, host: str, path: str) -> str {
     if l.sim.is_empty() { "https://${host}${path}" } else { "${l.sim}/${host}${path}" }
 }
 /// The same for a whole address, such as a cover's.
-pub fn Live.through(l: Live, url: str) -> str {
+fn Live.through(l: Live, url: str) -> str {
     if l.sim.is_empty() || !url.starts_with("https://") { url.clone() } else { "${l.sim}/${url[8..url.len()]}" }
 }
 
-pub fn Live.tell(l: Live, move e: Event) needs { std.sys.Net } {
+fn Live.tell(l: Live, move e: Event) needs { std.sys.Net } {
     l.desk.with { mut d => d.events.push(move e) }
     l.screen.ring()
 }
@@ -194,4 +197,4 @@ pub fn Live.stop(l: Live) needs { std.sys.Net } {
     l.air.ring()
 }
 
-pub fn nap(d: std.time.Duration) needs { std.tasks.Tasks } { std.tasks.sleep(d) ?? () }
+priv fn nap(d: std.time.Duration) needs { std.sys.Clock } { std.sys.Clock.sleep(d) }
