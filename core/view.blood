@@ -11,10 +11,10 @@ const ACCENT: u32 = 0xff8a5c
 /// The accent, dark enough to read on a light ground.
 const DEEP: u32 = 0xb8431a
 
-priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
 /// One line, cut with an ellipsis when it's too long.
-priv fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color) {
+fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, ink: ui.Color) {
     let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) })
     v.text_box(key, text, .Fill, .Fixed(pt * 1.36), st)
 }
@@ -44,7 +44,7 @@ priv fn tap_or_swipe(mut v: ui.View<Msg>, tap: Msg, during: |f32| -> Msg, done: 
 }
 
 /// A round target `side` across with an icon in its middle.
-priv fn round(mut v: ui.View<Msg>, key: str, label: str, which: Icon, side: f32, glyph: f32, ink: ui.Color, bg: Option<ui.Color>, move msg: Msg) {
+fn round(mut v: ui.View<Msg>, key: str, label: str, which: Icon, side: f32, glyph: f32, ink: ui.Color, bg: Option<ui.Color>, move msg: Msg) {
     let st = v.style(ui.Style { corners: .Circle, bg, pressed_bg: .Some(ui.Color.from_rgb(0xffffff, 0.16)) })
     v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
         icon(mut v, "i", which, glyph, ink)
@@ -86,7 +86,7 @@ priv fn song_row(mut v: ui.View<Msg>, s: State, l: List, i: u64, song: Song) {
                 say(mut v, "a", s.about_row(song), 13.5, ui.FACE_REGULAR, rgb(DIM))
             }
             let time = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(rgb(DIM)) })
-            v.text("ms", clock(song.ms), time)
+            v.text("ms", (if song.ms == 0 { "" } else { clock(song.ms) }), time)
         }
         tap_or_swipe(mut v, .Play(l, i), { dx => .RowDrag(l, i, dx) }, { dx => .RowDrop(l, i, dx) })
         v.describe(0, song.title)
@@ -292,8 +292,14 @@ priv fn search(mut v: ui.View<Msg>, s: State, w: f32) {
 }
 
 priv fn library(mut v: ui.View<Msg>, s: State, w: f32) {
-    title(mut v, "Library")
+    v.row("top", ui.Box { align: .End }) { mut v =>
+        title(mut v, "Library")
+        v.spacer("sp", .Fill, .Fixed(1.0))
+        round(mut v, "more", "History, car screen, data and account", .Dots, 52.0, 23.0, rgb(INK), .None, .Sheet(.More))
+        v.spacer("end", .Fixed(8.0), .Fixed(1.0))
+    }
     cut(mut v, s)
+    if !s.mine.trouble.is_empty() { v.row("trouble", ui.Box { pad: ui.Insets.xy(20.0, 8.0) }) { mut v => prose(mut v, "t", s.mine.trouble, 14.0, rgb(ACCENT)) } }
     let mine = s.mine.on || s.demo
     if mine {
         v.row("sort", ui.Box { gap: 8.0, pad: ui.Insets { left: 20.0, top: 8.0, right: 20.0, bottom: 0.0 } }) { mut v =>
@@ -311,21 +317,6 @@ priv fn library(mut v: ui.View<Msg>, s: State, w: f32) {
     }
     if s.saved.is_empty() && (s.known || s.demo) { note(mut v, "none", "No saved songs", "Tap the heart on a song to keep it here.") }
     songs(mut v, s, "saved", .Saved)
-    if mine {
-        heading(mut v, "h3", "Your listening")
-        v.col("own", ui.Box { gap: 12.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
-            pill(mut v, "stats", "What you’ve played", false, .Stats(.Month))
-            pill(mut v, "import", "Bring in your Spotify history", false, .Import)
-            prose(mut v, "importnote", if s.mine.import_note.is_empty() { "Spotify mails it when you ask at spotify.com/account/privacy. Save it in Downloads." } else { s.mine.import_note }, 14.0, rgb(DIM))
-            pill(mut v, "saver", if s.mine.saver { "Saving data: on" } else { "Saving data: off" }, false, .Saver)
-        }
-    }
-    if !s.mine.trouble.is_empty() { v.row("trouble", ui.Box { pad: ui.Insets.xy(20.0, 16.0) }) { mut v => prose(mut v, "t", s.mine.trouble, 14.0, rgb(ACCENT)) } }
-    if !s.demo {
-        v.row("outwrap", ui.Box { pad: ui.Insets.xy(20.0, 26.0) }) { mut v =>
-            pill(mut v, "out", "Sign out of Spotify", false, .SignOut)
-        }
-    }
 }
 
 priv fn page(mut v: ui.View<Msg>, s: State, p: Page, w: f32) {
@@ -483,7 +474,7 @@ priv fn player_controls(mut v: ui.View<Msg>, s: State, song: Song, w: f32, roomy
     }
 }
 
-priv fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 
 priv fn player(mut v: ui.View<Msg>, s: State, song: Song, w: f32, h: f32) {
     let c = tint(s)
@@ -529,12 +520,13 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
             .Stats => least(h - 40.0, 800.0)
             .About => { let n = std.num.min(s.mine.kin.len(), 8).to_f32(); least(h - 40.0, 480.0 + if n > 0.0 { 58.0 + 62.0 * n } else { 0.0 }) }
             .Shuffle => least(68.0 + 72.0 * 3.0 + 12.0, h - 40.0)
+            .More => least(68.0 + 72.0 * (if s.mine.on || s.demo { 5.0 } else { 2.0 }) + 12.0, h - 40.0)
             .Sleep => least(68.0 + 58.0 * (if s.mine.sleep is .Off { 5.0 } else { 6.0 }) + 12.0, h - 40.0)
             _ => least(want, h - 40.0)
         }
         v.col("card", ui.Box { w: .Fixed(cw), h: .Fixed(tall), style: card }) { mut v =>
             v.row("top", ui.Box { h: .Fixed(68.0), align: .Center, pad: ui.Insets { left: 22.0, top: 4.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-                say(mut v, "t", match s.sheet { .Queue => "Playing next", .Shuffle => "Shuffle", .Sleep => if s.mine.sleep is .Off { "Sleep timer" } else { "Sleep timer: ${s.sleep_word()}" }, .About => "This song", .Stats => "Your listening", _ => "Speakers" }, 20.0, ui.FACE_SEMIBOLD, rgb(INK))
+                say(mut v, "t", match s.sheet { .Queue => "Playing next", .Shuffle => "Shuffle", .Sleep => if s.mine.sleep is .Off { "Sleep timer" } else { "Sleep timer: ${s.sleep_word()}" }, .About => "This song", .Stats => "Your listening", .More => "Strum", _ => "Speakers" }, 20.0, ui.FACE_SEMIBOLD, rgb(INK))
                 round(mut v, "x", "Close", .Close, 52.0, 21.0, rgb(DIM), .None, .Sheet(.None))
             }
             if s.sheet is .Queue {
@@ -555,6 +547,16 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
                 choice(mut v, "even", "Everything", "In a fair order, with each artist’s songs apart", .Mix(.Even))
                 choice(mut v, "loved", "Favorites first", "What you play most comes up sooner", .Mix(.Loved))
                 choice(mut v, "rare", "Rarely heard", "What you’ve hardly played comes up sooner", .Mix(.Rare))
+            } else if s.sheet is .More {
+                v.scroll("more", ui.Box { h: .Fill }) { mut v =>
+                    if s.mine.on || s.demo {
+                        choice(mut v, "stats", "What you’ve played", "Songs, artists, time and days", .Stats(.Month))
+                        choice(mut v, "import", "Bring in your Spotify history", if s.mine.import_note.is_empty() { "Ask at spotify.com/account/privacy, save it in Downloads" } else { s.mine.import_note }, .Import)
+                        choice(mut v, "saver", if s.mine.saver { "Saving data: on" } else { "Saving data: off" }, "Smaller sound, and no covers fetched ahead", .Saver)
+                    }
+                    choice(mut v, "car", if s.car_open { "Close the car screen" } else { "Open the car screen" }, "A window of its own, with large buttons", .Show(.Car, !s.car_open))
+                    if !s.demo { choice(mut v, "out", "Sign out of Spotify", "What you’ve played stays on this device", .SignOut) }
+                }
             } else if s.sheet is .Sleep {
                 v.scroll("times", ui.Box { h: .Fill }) { mut v =>
                     for m in [15u64, 30, 45, 60] { line(mut v, "m${m}", "In ${m} minutes", .SleepIn(m)) }
@@ -607,7 +609,7 @@ pub fn length(ms: u64) -> str {
     if min < 60 { "${min} min" } else if min < 6000 { "${min / 60} h ${min % 60} min" } else { "${min / 60} h" }
 }
 /// At most `n` letters of it.
-priv fn cut_to(s: str, n: u64) -> str {
+fn cut_to(s: str, n: u64) -> str {
     let k = 0u64
     for i in 0..s.len() {
         // The second and later bytes of a letter don't count.

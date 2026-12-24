@@ -54,6 +54,10 @@ pub fn Import.open(name: str, move bytes: Vec<u8>) -> Option<Import> {
     if names.is_empty() { return .None }
     .Some(Import { zip: .Some(move a), names })
 }
+/// Goes on with another file of the same history, when the one before is done.
+pub fn Import.also(mut m: Import, move bytes: Vec<u8>) { m.text = move bytes; m.at = 0 }
+/// Whether a file by this name is a loose piece of a history.
+pub fn is_piece(name: str) -> bool { is_part(name) }
 priv fn limits() -> zip.Options { zip.Options { max_inflated_bytes: 1000000000, ..zip.Options.default() } }
 
 /// The next `{…}` in the file, or none at its end. What's in quotes may have brackets of its own.

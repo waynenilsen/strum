@@ -1,0 +1,10 @@
+/// The words a second start may say.
+namespace strum.live
+
+test "only the known words open or close a window" {
+    let said = ""
+    for w in ["phone\n", "car\n", "car-off\n", "", "quit\n", "car-offf"] {
+        said = "${said}${if asked_at_door(w) is .Some(.Show(which, on)) { "${which} ${on}" } else { "-" }}; "
+    }
+    assert said == "Screen.Phone true; Screen.Car true; Screen.Car false; -; -; -; "
+}

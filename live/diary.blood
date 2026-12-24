@@ -2,7 +2,7 @@
 namespace strum.live
 
 /// What it's in the middle of.
-pub struct Pen { priv import: Option<strum.diary.Import> = .None, priv broken: bool = false, priv zone: i64 = 0 }
+pub struct Pen { priv import: Option<strum.diary.Import> = .None, priv broken: bool = false, priv zone: i64 = 0, priv pieces: Vec<str> = [] }
 pub fn Pen.new(zone: i64) -> Pen { Pen { zone } }
 
 fn Live.diary_path(l: Live) -> str { "${l.den}/diary.db" }
@@ -23,7 +23,7 @@ pub fn Live.open_diary(l: Live) -> strum.diary.Diary needs { std.sys.Fs } fails 
 /// Writes one note down and passes on what there is to say about it.
 fn Live.write_down(l: Live, mut d: strum.diary.Diary, mut p: Pen, note: strum.Note) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
     if p.broken { return }
-    if note is .Import { p.import = l.find_history(); return }
+    if note is .Import { p.import = l.find_history(mut p); return }
     if note is .Saver(on) { l.spare(on) }
     let out: Vec<strum.Told> = []
     try { d.take(note, p.when(), mut out)? } catch { e => {
@@ -37,18 +37,38 @@ fn Live.import_more(l: Live, mut d: strum.diary.Diary, mut p: Pen) -> bool needs
     let .Some(m) = std.mem.take(mut p.import) else { return false }
     let before = m.took
     let more = try { d.bring(mut m, p.when())? } catch { _ => { l.tell(.Told(.Import("The history couldn’t be brought in."))); return false } }
-    if !more { l.tell(.Told(.Import(m.word(true)))); return false }
+    if !more {
+        let path = p.pieces.pop() ?? ""
+        if path.is_empty() { l.tell(.Told(.Import(m.word(true)))); return false }
+        m.also(std.sys.Fs.read(path) ?? Vec.new<u8>())
+    }
     if m.took != before { l.tell(.Told(.Import(m.word(false)))) }
     p.import = .Some(move m)
     true
 }
-/// The history Spotify sent, where a browser would have put it.
-priv fn Live.find_history(l: Live) -> Option<strum.diary.Import> needs { std.sys.Fs, std.sys.Net } {
+/// The history Spotify sent, where a browser would have put it: the archive, or its files if
+/// that was unpacked, on their own or in their folder.
+priv fn Live.find_history(l: Live, mut p: Pen) -> Option<strum.diary.Import> needs { std.sys.Fs, std.sys.Net } {
+    p.pieces = []
     for dir in l.landings {
-        let best = ""
-        for e in std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>() { if strum.diary.is_history(e.name) && (best.is_empty() || e.name.ends_with(".zip")) { best = e.name.clone() } }
-        if best.is_empty() { continue }
-        if move strum.diary.Import.open(best, std.sys.Fs.read("${dir}/${best}") ?? Vec.new<u8>()) is .Some(m) { return .Some(move m) }
+        let pieces: Vec<str> = []
+        for e in std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>() {
+            let path = "${dir}/${e.name}"
+            if strum.diary.is_piece(e.name) { pieces.push(path); continue }
+            if e.name.ends_with(".zip") {
+                if !strum.diary.is_history(e.name) { continue }
+                if move strum.diary.Import.open(e.name, std.sys.Fs.read(path) ?? Vec.new<u8>()) is .Some(m) { return .Some(move m) }
+            } else if std.text.lower(e.name).contains("spotify") {
+                for f in std.sys.Fs.list(path) ?? Vec.new<std.sys.DirEntry>() { if strum.diary.is_piece(f.name) { pieces.push("${path}/${f.name}") } }
+            }
+        }
+        // Oldest first, going by their numbers.
+        pieces.sort_by({ a, b => if a < b { .Greater } else if a > b { .Less } else { .Equal } })
+        let path = pieces.pop() ?? ""
+        if !path.is_empty() {
+            p.pieces = move pieces
+            return strum.diary.Import.open(path, std.sys.Fs.read(path) ?? Vec.new<u8>())
+        }
     }
     l.tell(.Told(.Import("No history found in Downloads. Ask for it at spotify.com/account/privacy; it comes by mail after some days.")))
     .None
@@ -63,6 +83,7 @@ pub fn Live.remember_all(l: Live, zone: i64) needs { std.sys.Clock, std.sys.Fs, 
     } }
     defer d.close()
     let p = Pen.new(zone)
+    l.trim_covers(COVER_ROOM)
     loop {
         // An import gives way to everything else.
         if l.import_more(mut d, mut p) {

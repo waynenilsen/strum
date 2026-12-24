@@ -1,12 +1,16 @@
-/// The native entry: one window, and behind it the threads that talk to Spotify and look after Soloist.
+/// The native entry: its windows, and behind them the threads that talk to Spotify and look after Soloist.
 namespace strum.native
 
-@derive(Copy, Eq) priv enum Win { Main }
+@derive(Copy, Eq) priv enum Win { Main, Car }
 
 const HELP: str = "strum: a touch player for Spotify
 
   strum           open the window
+  strum --car     open the car screen, a window of its own called Strum Car
+  strum --car-off close the car screen
   strum --demo    look around with a made-up library, without an account or sound
+
+There is only ever one Strum: started again, it opens the window in the one that's running.
 
 STRUM_SPOTIFY=http://127.0.0.1:7777 uses strum-sim instead of Spotify.
 "
@@ -15,15 +19,18 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, http.DnsLookup, ui.WindowHost } {
         let args: Vec<str> = []
         for a in std.os.args_bytes() { args.push(std.text.from_utf8_lossy(a.view_of())) }
-        if args.contains("--demo") { return demo() }
-        if args.len() > 0 { std.sys.Stdio.eprintln(HELP); return 2 }
+        if args.contains("--demo") { return demo(args.contains("--car")) }
+        let word = if args.is_empty() { "phone" } else if args.len() == 1 && args[0] == "--car" { "car" } else if args.len() == 1 && args[0] == "--car-off" { "car-off" } else { "" }
+        if word.is_empty() { std.sys.Stdio.eprintln(HELP); return 2 }
         let sim = std.sys.Env.var("STRUM_SPOTIFY") ?? ""
         let local = !sim.is_empty()
+        // One that's running already does it.
+        if strum.live.knock(sim, word) || word == "car-off" { return 0 }
         let path = strum.live.session_path()
         let session = strum.live.read(path)
         let code = provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: local, allow_private_ips: local }) } {
             try {
-                run(sim, path, session)?
+                run(sim, path, session, word == "car")?
             } catch {
                 std.sys.IoError { path: p, .. } => { std.sys.Stdio.eprintln("strum: trouble with ${p}"); 1u8 },
             }
@@ -32,8 +39,9 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn demo() -> u8 needs { ui.WindowHost } {
+priv fn demo(car: bool) -> u8 needs { ui.WindowHost } {
     let s = strum.demo_state()
+    s.car_open = car
     let r = ui.app.Runner.open<Win, strum.Msg>()
     defer r.close()
     let uploaded = false
@@ -41,46 +49,65 @@ priv fn demo() -> u8 needs { ui.WindowHost } {
         s.now_ns = r.now_ns()
         let more = r.next(mut s,
             { s, mut sh =>
-                sh.window(.Main, "Strum", 412.0, 860.0)
+                windows(s, mut sh)
                 if s.playing { sh.every("second", std.time.millis(1000), .Second) }
             },
-            { _id, s, mut v => strum.draw(s, mut v) },
+            { id, s, mut v => if id is .Car { strum.draw_car(s, mut v) } else { strum.draw(s, mut v) } },
             { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) })
         if !more { break }
-        if !uploaded && r.is_open(.Main) {
+        if !uploaded && r.is_open(.Main) && (!car || r.is_open(.Car)) {
             uploaded = true
             for i in 0..strum.DEMO_COVERS { s.pictures.push(strum.Picture { art: "demo:${i}", px: strum.MIDDLE, side: strum.DEMO_SIDE, rgba: strum.demo_cover(i) }) }
-            let _ = r.with_window(.Main) { mut w => hang(mut s, mut w) }
-            r.invalidate(.Main)
+            hang_all(mut s, mut r)
         }
     }
-    if r.has_open_error(.Main) { 2 } else { 0 }
+    if r.has_open_error(.Main) || r.has_open_error(.Car) { 2 } else { 0 }
 }
 
-/// Puts decoded covers on the graphics card.
-priv fn hang(mut s: strum.State, mut w: ui.Window) needs { ui.WindowHost } {
+/// The windows there should be. Where they go is for the compositor to say, by their app ids: strum and strum-car.
+priv fn windows(s: strum.State, mut sh: ui.app.Shell<Win, strum.Msg>) {
+    if s.phone_open { sh.window(.Main, "Strum", 412.0, 860.0); sh.on_close(.Show(.Phone, false)) }
+    if s.car_open { sh.window(.Car, "Strum Car", 1024.0, 600.0); sh.on_close(.Show(.Car, false)) }
+}
+
+/// Puts decoded covers on the graphics card, for each window that wants them.
+priv fn hang_all(mut s: strum.State, mut r: ui.app.Runner<Win, strum.Msg>) needs { ui.WindowHost } {
     let all = std.mem.take(mut s.pictures)
+    if s.phone_open && r.is_open(.Main) {
+        let now = song_art(s)
+        let _ = r.with_window(.Main) { mut w => hang(mut s.covers, mut s.sought, all, now, false, mut w) }
+        r.invalidate(.Main)
+    }
+    if s.car_open && r.is_open(.Car) {
+        let now = song_art(s)
+        let _ = r.with_window(.Car) { mut w => hang(mut s.car_covers, mut s.car_sought, all, now, !s.demo, mut w) }
+        r.invalidate(.Car)
+    }
+}
+priv fn song_art(s: strum.State) -> str { if s.song is .Some(x) { x.art.clone() } else { "" } }
+priv fn hang(mut covers: Map<str, strum.Cover>, mut sought: Map<str, bool>, all: Vec<strum.Picture>, now: str, asked_only: bool, mut w: ui.Window) needs { ui.WindowHost } {
     for p in all {
+        let key = strum.cover_key(p.art, p.px)
+        if covers.contains(key) || (asked_only && !sought.contains(key)) { continue }
         // The large ones are for the song on show only.
         if p.px == strum.LARGE {
             let old: Vec<str> = []
-            let now = if s.song is .Some(x) { strum.cover_key(x.art, p.px) } else { "" }
-            for k in s.covers.keys() { if k.starts_with("${strum.LARGE} ") && k != now { old.push(k.clone()) } }
+            for k in covers.keys() { if k.starts_with("${strum.LARGE} ") && k != strum.cover_key(now, p.px) { old.push(k.clone()) } }
             for k in old {
-                try { w.release_image(s.covers.get(k)?.image) } catch { std.NotFound { .. } => () }
-                s.covers.remove(k)
-                s.sought.remove(k)
+                try { w.release_image(covers.get(k)?.image) } catch { std.NotFound { .. } => () }
+                covers.remove(k)
+                sought.remove(k)
             }
         }
-        s.covers.put(strum.cover_key(p.art, p.px), strum.Cover { image: w.upload_image(p.rgba, p.side, p.side), tint: strum.tint_of(p.rgba) })
+        covers.put(key, strum.Cover { image: w.upload_image(p.rgba, p.side, p.side), tint: strum.tint_of(p.rgba) })
     }
 }
 
-priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
+priv fn run(sim: str, path: str, session: strum.live.Session, car: bool) -> u8
     needs { http.Client, http.HostLookup, std.os.Libc, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
     let l = strum.live.Live.new(sim, path, strum.live.den_path(sim), session.clone())?
     defer l.close()
-    let s = strum.State { client: session.client.clone(), volume: (session.loud ?? 80).to_f32() / 100.0, gate: if session.on() { .Open } else { .Start } }
+    let s = strum.State { client: session.client.clone(), volume: (session.loud ?? 80).to_f32() / 100.0, gate: if session.on() { .Open } else { .Start }, phone_open: !car, car_open: car }
     // Before any thread starts, so that none of them is ended by a signal instead.
     let told = stops()?
     defer told.close() ?? ()
@@ -94,6 +121,7 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
         let f = fork { l.work() }
         let g = fork { heed(l) }
         let h = fork { l.remember_all(zone) }
+        let i = fork { l.answer_door() }
         s.with_diary()
         if session.on() { s.load() }
         let code = show(l, mut s)
@@ -101,6 +129,8 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
         s.last_words()
         l.carry_out(mut s, mut strum.live.Dues.new())
         l.quit()
+        // The door is waited at, so it takes a knock to close it.
+        let _ = strum.live.knock(sim, "")
         std.tasks.Task.join_ok(move h)
         l.remember((s.volume * 100.0 + 0.5).to_u64())
         l.silence()
@@ -113,6 +143,7 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
         std.tasks.Task.join_ok(move e)
         std.tasks.Task.join_ok(move f)
         std.tasks.Task.join_ok(move g)
+        std.tasks.Task.join_ok(move i)
         code
     }
 }
@@ -138,22 +169,23 @@ priv fn show(l: strum.live.Live, mut s: strum.State) -> u8 needs { std.sys.Net, 
         s.now_ns = r.now_ns()
         let more = r.next(mut s,
             { s, mut sh =>
-                sh.window(.Main, "Strum", 412.0, 860.0)
+                windows(s, mut sh)
                 sh.fd(l.fd(), .Wake)
                 if s.playing && !s.waiting { sh.every("second", std.time.millis(1000), .Second) }
                 // Networks come and go: keep trying without being asked.
                 if !s.cut.is_empty() || s.search_cut { sh.every("retry", std.time.millis(15000), .Retry) }
                 if !s.here && s.gate is .Open { sh.every("poll", std.time.millis(5000), .Poll) }
             },
-            { _id, s, mut v => strum.draw(s, mut v) },
+            { id, s, mut v => if id is .Car { strum.draw_car(s, mut v) } else { strum.draw(s, mut v) } },
             { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) })
         if !more { break }
         l.bring_back(mut s, mut due)
-        if s.pictures.len() > 0 && r.is_open(.Main) {
-            let _ = r.with_window(.Main) { mut w => hang(mut s, mut w) }
+        if s.pictures.len() > 0 { hang_all(mut s, mut r) }
+        if s.inbox.len() > 0 || s.heard.len() > 0 {
+            r.send(mut s, if r.is_open(.Main) { .Main } else { .Car }, .Wake) { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) }
             r.invalidate(.Main)
+            r.invalidate(.Car)
         }
-        if s.inbox.len() > 0 || s.heard.len() > 0 { r.send(mut s, .Main, .Wake) { mut s, move msg, mut cmds => strum.update(mut s, move msg, mut cmds) }; r.invalidate(.Main) }
     }
-    if r.has_open_error(.Main) { 2 } else { 0 }
+    if r.has_open_error(.Main) || r.has_open_error(.Car) { 2 } else { 0 }
 }

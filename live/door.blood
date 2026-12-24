@@ -1,0 +1,50 @@
+/// The way in for launchers and shells: a socket only this user can open, by which a second start
+/// asks the Strum that's running to open or close a window.
+namespace strum.live
+
+/// Where it is, for each kind of Strum: one for Spotify, one for the simulator.
+fn door_path(sim: str) -> str needs { std.sys.Env } {
+    let name = if sim.is_empty() { "strum.sock" } else { "strum-sim.sock" }
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(d) { if !d.is_empty() { return "${d}/${name}" } }
+    "${den_path(sim)}/${name}"
+}
+
+/// Asks a running Strum. False when there's none.
+pub fn knock(sim: str, word: str) -> bool needs { std.sys.Env, std.sys.Net, std.sys.Unix } {
+    let line = try { std.sys.Unix.connect(door_path(sim))? } catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Net.close(move line) ?? ()
+    try { std.sys.Net.send(line, "${word}\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// What a word at the door asks for.
+fn asked_at_door(word: str) -> Option<strum.Heard> {
+    match word.trim() {
+        "phone" => .Some(.Show(.Phone, true))
+        "car" => .Some(.Show(.Car, true))
+        "car-off" => .Some(.Show(.Car, false))
+        _ => .None
+    }
+}
+
+priv fn Live.leaving(l: Live) -> bool { l.desk.with { mut d => d.quit } }
+
+/// The thread that listens there.
+pub fn Live.answer_door(l: Live) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix } {
+    // Nobody answered before this one started, so what's left there is from one that ended badly.
+    std.sys.Fs.make_dir_all(l.den) ?? ()
+    std.sys.Fs.remove(l.door) ?? ()
+    let hole = try { std.sys.Unix.listen_with_mode(l.door, 4, 0o600u32)? } catch { std.sys.IoError { .. } => return }
+    defer std.sys.Net.close(move hole) ?? ()
+    loop {
+        let line = try { std.sys.Net.accept(hole)? } catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.millis(1000)); if l.leaving() { return }; continue } }
+        if l.leaving() { std.sys.Net.close(move line) ?? (); return }
+        let said = std.bytes.Bytes.new()
+        // Someone who knocks and says nothing mustn't keep others out.
+        for _i in 0..25 {
+            if (std.sys.Net.readable(line) ?? 0) > 0 { let _ = std.sys.Net.recv_upto(line, mut said, 32) ?? 0; break }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        std.sys.Net.close(move line) ?? ()
+        if move asked_at_door(std.text.from_utf8_lossy(said.view_of())) is .Some(h) { l.tell(move h) }
+    }
+}

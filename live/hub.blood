@@ -58,6 +58,7 @@ pub struct Live {
     priv chip: u8
     /// Where a browser puts what it downloads, and the places to look after that.
     priv landings: Vec<str>
+    priv door: str
     priv desk: std.sync.Mutex<Desk>
     priv screen: Bell
     priv air: Bell
@@ -77,7 +78,7 @@ pub fn Live.new(sim: str, path: str, den: str, move session: Session) -> Live ne
     errdefer screen.close()
     let air = Bell.new()?
     Live {
-        sim: sim.clone(), path: path.clone(), den: den.clone(), chip: chip(), landings, desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
+        sim: sim.clone(), path: path.clone(), den: den.clone(), chip: chip(), landings, door: door_path(sim), desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
         screen: move screen, air: move air, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0), starts: std.sync.Channel.new<u64>(0), notes: std.sync.Channel.new<strum.Note>(0)
     }
 }

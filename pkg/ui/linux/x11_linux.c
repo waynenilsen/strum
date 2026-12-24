@@ -395,6 +395,23 @@ static void x11_set_identity(LinuxShell *s) {
     // executable name so multiple windows of the same app share a stable class.
     char buf[512];
     size_t pos = x11_format_wm_class(inst, buf);
+    // The instance is the opening title in the form Wayland's app id has, so that a window manager
+    // can tell the windows of one app apart; the class stays common to them.
+    char slug[256], both[512];
+    size_t n_slug = 0u;
+    for (; s->title[n_slug] != '\0' && n_slug < 254u; n_slug++) {
+        unsigned char c = (unsigned char)s->title[n_slug];
+        if (c < 0x20u || c > 0x7eu) { n_slug = 0u; break; }
+        slug[n_slug] = c == ' ' ? '-' : (char)(c >= 'A' && c <= 'Z' ? c + 32u : c);
+    }
+    if (n_slug > 0u) {
+        const size_t first = strlen(buf) + 1u;
+        memcpy(both, slug, n_slug);
+        both[n_slug] = '\0';
+        memcpy(both + n_slug + 1u, buf + first, pos - first);
+        pos = n_slug + 1u + pos - first;
+        memcpy(buf, both, pos);
+    }
     xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8u, (uint32_t)pos, buf);
 }
 

@@ -1,0 +1,175 @@
+/// The car screen: a second window for a display across the dashboard, or a phone in its holder.
+/// Read in a glance and hit without aiming: the song, four buttons and a handful of things to play.
+/// Nothing to type, nothing to scroll, no drags.
+namespace strum
+
+/// What the car offers: the picks, and then whatever there is until the screen is full.
+pub fn State.car_picks(s: State) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    for p in s.mine.picks { if out.len() < CAR_TILES { out.push(p.clone()) } }
+    let rest = copy_cards(s.mixes)
+    for c in s.albums { rest.push(c.clone()) }
+    for c in s.mine.smart { rest.push(c.clone()) }
+    for c in rest {
+        let twice = false
+        for p in out { if p.card.uri == c.uri { twice = true } }
+        if !twice && out.len() < CAR_TILES { out.push(Pick { card: c.clone() }) }
+    }
+    out
+}
+const CAR_TILES: u64 = 6
+
+/// Each window has its own graphics memory, so the car's covers are asked for again; they come from the disk.
+fn car_art(mut s: State) {
+    if !s.car_open || s.demo { return }
+    if s.song is .Some(x) { let art = x.art.clone(); seek_car(mut s, art, LARGE) }
+    let picks = s.car_picks()
+    for p in picks { seek_car(mut s, p.card.art, MIDDLE) }
+}
+priv fn seek_car(mut s: State, art: str, px: u64) {
+    let key = cover_key(art, px)
+    if art.is_empty() || s.car_sought.contains(key) { return }
+    s.car_sought.put(key, true)
+    s.asks.push(Ask { want: .Cover(art.clone(), px), call: strum.wire.get(art) })
+}
+
+/// One of the windows opens or closes. With the last of them Strum ends.
+fn show_screen(mut s: State, which: Screen, on: bool, mut cmds: ui.Cmds<Msg>) {
+    let was = if which is .Car { s.car_open } else { s.phone_open }
+    if which is .Car { s.car_open = on } else { s.phone_open = on }
+    if !s.car_open && !s.phone_open { cmds.quit(); return }
+    if on == was { return }
+    // A window takes its pictures with it.
+    if which is .Car { s.car_covers = Map.new(); s.car_sought = Map.new(); return }
+    s.covers = Map.new()
+    s.sought = Map.new()
+    if !on { return }
+    if s.song is .Some(x) { let art = x.art.clone(); seek_one(mut s, art, SMALL); seek_one(mut s, art, LARGE) }
+    let songs = copy_songs(s.recent)
+    for x in s.top { songs.push(x.clone()) }
+    for i in 0..std.num.min(s.saved.len(), s.mine.saved_shown) { songs.push(s.saved[i].clone()) }
+    for x in s.found { songs.push(x.clone()) }
+    for x in s.mine.near { songs.push(x.clone()) }
+    if s.page is .Some(p) { for i in 0..std.num.min(p.songs.len(), p.shown) { songs.push(p.songs[i].clone()) } }
+    let cards = copy_cards(s.mixes)
+    for c in s.albums { cards.push(c.clone()) }
+    for c in s.mine.front { cards.push(c.clone()) }
+    for c in s.mine.smart { cards.push(c.clone()) }
+    for c in s.found_cards { cards.push(c.clone()) }
+    if s.page is .Some(p) { cards.push(p.card.clone()) }
+    seek_art(mut s, songs, cards)
+}
+
+// --- Drawing ---
+
+priv fn State.car_cover(s: State, art: str, px: u64) -> Option<Cover> {
+    let key = cover_key(art, px)
+    if s.car_covers.contains(key) { try { .Some(s.car_covers.get(key)?) } catch { std.NotFound { .. } => .None } } else { .None }
+}
+
+priv fn car_picture(mut v: ui.View<Msg>, key: str, s: State, art: str, px: u64, side: f32, radius: f32) {
+    let own = s.car_cover(art, px)
+    // Until the large one is here, a smaller one does.
+    let have = if own is .None { s.car_cover(art, MIDDLE) } else { own }
+    let st = ui.Style { radius, corners: .Squircle, bg: if have is .None { .Some(rgb(LINE)) } else { .None }, clip_children: true }
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: v.style(st) }) { mut v =>
+        match have {
+            .Some(c) => v.image("img", ui.Size { w: side, h: side }, c.image)
+            .None => v.row("mid", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v => icon(mut v, "none", .Note, side * 0.4, rgb(DIM)) }
+        }
+    }
+}
+
+/// The song and its buttons, `w` by `h`. `k` is how large everything is.
+priv fn car_player(mut v: ui.View<Msg>, s: State, w: f32, h: f32, k: f32) {
+    let pad = 28.0 * k
+    let inner = w - pad * 2.0
+    v.col("now", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .SpaceBetween, pad: ui.Insets.xy(pad, 24.0 * k) }) { mut v =>
+        let song = if s.song is .Some(x) { x.clone() } else { Song { title: "Nothing playing", artist: "Pick something to start" } }
+        let art = least(h - 250.0 * k, inner * 0.42)
+        v.row("top", ui.Box { gap: 24.0 * k, align: .Center }) { mut v =>
+            if art >= 64.0 { car_picture(mut v, "art", s, song.art, LARGE, art, 20.0 * k) }
+            v.col("words", ui.Box { gap: 6.0 * k }) { mut v =>
+                let big = v.style(ui.Style { font: ui.Font.sized(34.0 * k, ui.FACE_BOLD), color: .Some(rgb(INK)) })
+                v.text_box("t", cut_to(song.title, 40), .Fill, .Hug, big)
+                // What Strum has to say takes the artist's place, so there's one thing to read.
+                say(mut v, "a", if s.toast.is_empty() { song.artist } else { s.toast }, 24.0 * k, ui.FACE_MEDIUM, if s.toast.is_empty() { ui.Color.from_rgb(INK, 0.78) } else { rgb(ACCENT) })
+            }
+        }
+        let done = if song.ms > 0 { s.position().to_f32() / song.ms.to_f32() } else { 0.0 }
+        v.row("rail", ui.Box { w: .Fixed(inner), h: .Fixed(8.0 * k), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.2)), corners: .Capsule, clip_children: true }) }) { mut v =>
+            v.rect("on", ui.Box { w: .Fixed(inner * done), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(INK)), corners: .Capsule }) })
+        }
+        // Four across, at least 76 points each wherever there's room for it.
+        let side = least(96.0 * k, (inner - 116.0 * k) / 3.2)
+        v.row("keys", ui.Box { h: .Fixed(120.0 * k), align: .Center, justify: .SpaceBetween }) { mut v =>
+            let ground = Option<ui.Color>.Some(ui.Color.from_rgb(INK, 0.1))
+            round(mut v, "like", if s.liked { "Remove from your library" } else { "Save to your library" }, if s.liked { .HeartFull } else { .Heart }, side, 40.0 * k, if s.liked { rgb(ACCENT) } else { rgb(INK) }, ground, .Like)
+            round(mut v, "prev", "Previous song", .Previous, side, 46.0 * k, rgb(INK), ground, .Previous)
+            round(mut v, "play", if s.playing { "Pause" } else { "Play" }, if s.playing { .Pause } else { .Play }, 116.0 * k, 58.0 * k, rgb(BG), .Some(rgb(INK)), .Toggle)
+            round(mut v, "next", "Next song", .Next, side, 46.0 * k, rgb(INK), ground, .Next)
+        }
+    }
+}
+
+/// `n` things to play in `cols` columns, filling `w` by `h`.
+priv fn car_tiles(mut v: ui.View<Msg>, s: State, w: f32, h: f32, k: f32, cols: u64, n: u64) {
+    let picks = s.car_picks()
+    let gap = 14.0 * k
+    let rows = (n + cols - 1) / cols
+    let tw = (w - gap * (cols + 1).to_f32()) / cols.to_f32()
+    let th = (h - gap * (rows + 1).to_f32()) / rows.to_f32()
+    v.col("picks", ui.Box { w: .Fixed(w), h: .Fixed(h), gap, pad: ui.Insets.xy(gap, gap) }) { mut v =>
+        for r in 0..rows {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for i in r * cols..std.num.min((r + 1) * cols, std.num.min(n, picks.len())) {
+                    let on = if s.mine.from is .Some(c) { c.uri == picks[i].card.uri } else { false }
+                    let st = v.style(ui.Style { bg: .Some(if on { rgb(LINE) } else { rgb(RAISED) }), pressed_bg: .Some(rgb(ACCENT)), radius: 18.0 * k, corners: .Squircle, clip_children: true })
+                    v.row_ix(i, ui.Box { w: .Fixed(tw), h: .Fixed(th), gap: 16.0 * k, align: .Center, style: st }) { mut v =>
+                        car_picture(mut v, "art", s, picks[i].card.art, MIDDLE, least(th, tw * 0.42), 0.0)
+                        v.text_box("t", cut_to(picks[i].card.title, 26), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(24.0 * k, ui.FACE_SEMIBOLD), color: .Some(if on { rgb(ACCENT) } else { rgb(INK) }) }))
+                        v.spacer("sp", .Fixed(4.0), .Fill)
+                    }
+                    v.on_click(.Drive(i))
+                    v.describe(0, "Play ${picks[i].card.title}")
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_car(s: State, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    let wide = w > h
+    let short = if wide { h / 480.0 } else { least(w / 480.0, h / 800.0) }
+    let k: f32 = if short < 0.7 { 0.7 } else if short > 2.0 { 2.0 } else { short }
+    let c = if s.song is .Some(x) { if s.car_cover(x.art, LARGE) is .Some(p) { p.tint } else if s.car_cover(x.art, MIDDLE) is .Some(m) { m.tint } else { rgb(0x3a3645) } } else { rgb(0x3a3645) }
+    let root = v.style(ui.Style { gradient: .Some(ui.Gradient { from: c, to: rgb(BG), vertical: true }), bg: .Some(rgb(BG)), color: .Some(rgb(INK)) })
+    v.stack("car", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        if !(s.gate is .Open) {
+            // Setting up means reading and typing, which has no place here.
+            v.col("gate", ui.Box { h: .Fill, gap: 24.0 * k, align: .Center, justify: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
+                v.text_box("t", "Strum needs setting up first", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(32.0 * k, ui.FACE_BOLD), color: .Some(rgb(INK)), text_align: .Some(.Center) }))
+                v.row("go", ui.Box { w: .Hug, h: .Fixed(84.0 * k), align: .Center, pad: ui.Insets.xy(40.0 * k, 0.0), style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), pressed_opacity: .Some(0.7), corners: .Capsule }) }) { mut v =>
+                    v.text("l", "Open the main window", v.style(ui.Style { font: ui.Font.sized(26.0 * k, ui.FACE_SEMIBOLD), color: .Some(rgb(BG)) }))
+                }
+                v.on_click(.Show(.Phone, true))
+                v.describe(0, "Open the main window")
+            }
+        } else if wide {
+            // On a very wide screen the picks take two columns.
+            let two = w > h * 2.1
+            let left = if two { w * 0.46 } else { w * 0.58 }
+            v.row("wide", ui.Box { h: .Fill }) { mut v =>
+                car_player(mut v, s, left, h, k)
+                car_tiles(mut v, s, w - left, h, k, if two { 2 } else { 1 }, if two { 6 } else { 4 })
+            }
+        } else {
+            v.col("tall", ui.Box { h: .Fill }) { mut v =>
+                car_player(mut v, s, w, h * 0.55, k)
+                car_tiles(mut v, s, w, h * 0.45, k, 1, 4)
+            }
+        }
+    }
+}

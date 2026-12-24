@@ -1,11 +1,12 @@
 # Strum
 
 A touch-first Spotify player for Linux, written in [Blood](https://github.com/anomalyco/blood). It's one native
-program of about 4 MB: open the window at any size, press play, and the sound comes from that computer.
+program of about 9 MB: open the window at any size, press play, and the sound comes from that computer.
 
 The sound is made by [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player without a
 screen, which Strum fetches from Spotify, starts, drives and stops. Everything else is Blood and its own standard, `http`
 and `ui` packages, with no other libraries.
+What you play is remembered in Blood's own SQLite.
 
 > **Not yet played with a real account.** Signing in and the library have been used with one. Playing has been tested
 > against a stand-in, and against the real Soloist as far as it goes without an account: fetching, unpacking, the key,
@@ -39,15 +40,45 @@ of it works for 90 days; Strum fetches the next one by itself.
 
 The sign-in is kept in `~/.config/strum/session.json`, readable only by you. "Sign out of Spotify", at the end of the Library, forgets it and the key.
 
-`strum --demo` looks around a made-up library without an account or sound.
+## What it remembers
+
+Strum keeps a diary in `~/.local/share/strum/diary.db`: every play, skip and minute. It never leaves the computer, and
+"Forget all of this" under "Your listening" empties it. From it come:
+
+- a front page with what you're likely to want at this hour and on this day, your pins, and "Go on with…"
+- a library sorted by use, search that answers at once from what you know, and play counts
+- lists that write themselves: current obsessions, most played, forgotten favorites, on this day, never played
+- three ways to shuffle, songs that start where you like or are always skipped, a sleep timer, and undo
+- hours, top songs and a calendar, for any span
+
+Spotify sends your whole history if you ask at spotify.com/account/privacy. Save it in Downloads, then Library → ⋮ →
+"Bring in your Spotify history". Ten years of it take seconds, and about 10 MB.
+
+## The car screen
+
+`strum --car` opens a second window with large buttons and a few things to play, by one tap each. Strum stays one program:
+started again, it hands the request to the one that's running.
+
+| Command | |
+| --- | --- |
+| `strum` | open the main window |
+| `strum --car` | open the car screen |
+| `strum --car-off` | close it |
+
+Closing either window leaves the other playing; closing both ends Strum. It never places its windows. A compositor can tell
+them apart by app id on Wayland, `strum` and `strum-car`, or on X11 by the instance in `WM_CLASS`. The titles are "Strum" and
+"Strum Car". It isn't Android Auto: a car's own screen takes that only from an Android phone.
+
+`strum --demo` looks around a made-up library without an account or sound; add `--car` for the car screen.
 
 ## How it's divided
 
 | Folder | What's in it |
 | --- | --- |
 | `core` | State, behavior, screens and the Web API's shapes. No I/O. |
+| `diary` | What was played, in SQLite, and what follows from it |
 | `live` | The threads: signing in, web requests, and looking after Soloist. What they share is private to this package. |
-| `app` | The window, joining `core` to `live` |
+| `app` | The windows, joining `core` to `live` |
 | `cli` | `strum-cli`: the same without a window, for scripts and trying things out |
 | `sim` | `strum-sim`: a stand-in for Spotify, and for Soloist |
 | `pkg` | Blood 0.0.21's UI packages (MIT, see their `LICENSE`), extended for touch |
@@ -55,7 +86,7 @@ The sign-in is kept in `~/.config/strum/session.json`, readable only by you. "Si
 ## Testing
 
 ```sh
-blood test core live sim
+blood test core diary live sim
 ```
 
 These run in memory: the whole of Strum but its window, with a simulated Spotify, Soloist, browser and clock in place of the

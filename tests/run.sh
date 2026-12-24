@@ -1,6 +1,6 @@
 #!/bin/sh
 # The few checks that need real sockets, files, threads and programs: everything else is in the unit
-# tests (`blood test core live sim`), which run in memory.
+# tests (`blood test core diary live sim`), which run in memory.
 # Needs target/strum-sim and target/strum-cli (see README). Takes about half a minute.
 here=$(cd "$(dirname "$0")/.." && pwd)
 bin=$here/target

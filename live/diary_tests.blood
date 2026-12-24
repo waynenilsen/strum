@@ -125,6 +125,14 @@ test "a history in Downloads is brought in, and none is said to be missing" {
         r.does(.Import)
         r.run(w, 300)
         assert r.s.mine.import_note == "Brought in 900 plays from 2022."
+        // Unpacked, it's a folder with many files.
+        std.sys.Fs.make_dir_all("./Downloads/Spotify Extended Streaming History")?
+        std.sys.Fs.remove("./Downloads/Streaming_History_Audio_2025.json")?
+        for y in 2019..2021u64 { std.sys.Fs.write("./Downloads/Spotify Extended Streaming History/Streaming_History_Audio_${y}.json", strum.sim.bytes_of("[{\"ts\":\"${y}-05-05T10:00:00Z\",\"ms_played\":90000,\"master_metadata_track_name\":\"Older\",\"master_metadata_album_artist_name\":\"Someone\",\"master_metadata_album_album_name\":\"Then\",\"spotify_track_uri\":\"spotify:track:older\"}]"))? }
+        std.sys.Fs.write("./Downloads/Spotify Extended Streaming History/Streaming_History_Video_2020.json", strum.sim.bytes_of("[]"))?
+        r.does(.Import)
+        r.run(w, 100)
+        assert r.s.mine.import_note == "Brought in 2 plays from 2019 to 2020."
     }
 }
 

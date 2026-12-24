@@ -1,0 +1,52 @@
+/// Two windows over one state: what each opens, closes and has to have.
+namespace strum
+
+priv fn sends(mut s: State, move m: Msg) -> bool {
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, move m, mut c)
+    let quit = false
+    while c.pop() is .Some(e) { if e is .Quit { quit = true } }
+    quit
+}
+priv fn covers_asked(mut s: State) -> u64 { let n = 0; for a in std.mem.take(mut s.asks) { if a.want is .Cover(_, _) { n += 1 } }; n }
+priv fn card(n: u64) -> Card { Card { uri: "spotify:playlist:${n}", id: "${n}", title: "P${n}", art: "http://c/${n}" } }
+
+test "Strum goes on until its last window closes" {
+    let s = State {}
+    assert !sends(mut s, .Show(.Car, true))
+    assert s.car_open && s.phone_open
+    assert !sends(mut s, .Show(.Phone, false))
+    assert !s.phone_open && s.car_open
+    assert sends(mut s, .Show(.Car, false))
+}
+
+test "the car window asks for its own covers, once, and again after it was closed" {
+    let s = State { mixes: [card(1), card(2)] }
+    s.gate = .Open
+    let _ = sends(mut s, .Second)
+    let _ = covers_asked(mut s)
+    let _ = sends(mut s, .Show(.Car, true))
+    assert covers_asked(mut s) == 2
+    let _ = sends(mut s, .Second)
+    assert covers_asked(mut s) == 0
+    let _ = sends(mut s, .Show(.Car, false))
+    let _ = sends(mut s, .Show(.Car, true))
+    assert covers_asked(mut s) == 2
+}
+
+test "the car has the picks first, fills up with playlists, and shows none twice" {
+    let s = State { mixes: [card(1), card(2), card(3), card(4), card(5), card(6), card(7)] }
+    s.mine.picks.push(Pick { card: card(3) })
+    let o = ""
+    for p in s.car_picks() { o = "${o}${p.card.title} " }
+    assert o == "P3 P1 P2 P4 P5 P6 "
+}
+
+test "one tap in the car plays" {
+    let s = State { now_ns: 5_000_000_000, here: false, speaker: "Kitchen", mixes: [card(1), card(2)] }
+    s.gate = .Open
+    s.with_diary()
+    let _ = sends(mut s, .Drive(1))
+    assert s.mine.go is .Some(_)
+    let _ = sends(mut s, .Drive(99))
+}

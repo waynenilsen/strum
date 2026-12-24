@@ -32,6 +32,7 @@ pub fn act_word(a: Act) -> str { match a { .None => "", .Undo(_) => "Undo", .Nev
 fn keep_count(mut s: State, mut cmds: ui.Cmds<Msg>) {
     for _ in 0..12u64 { if !count(mut s, mut cmds) { break } }
     wind_down(mut s, mut cmds)
+    car_art(mut s)
 }
 priv fn count(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
     let now = s.now_ns
@@ -60,7 +61,7 @@ priv fn count(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
     let far = s.position()
     // The last song of all has ended when nothing takes its place.
     if was && !s.mine.tally.on && s.song is .Some(x) { if x.ms > 0 && s.mine.tally.ms * 20 >= x.ms * 19 { close_tally(mut s); s.mine.tally.ms = 0 } }
-    if (was && !s.mine.tally.on) || (s.mine.tally.on && now >= s.mine.tally.placed_ns + 30_000_000_000) { s.mine.tally.placed_ns = now; jot(mut s, .Place(far)); if was && !s.mine.tally.on { jot(mut s, .Front) } }
+    if (was && !s.mine.tally.on) || (s.mine.tally.on && now >= s.mine.tally.placed_ns + 30_000_000_000) { s.mine.tally.placed_ns = now; jot(mut s, .Place(far)); if was && !s.mine.tally.on && !s.car_open { jot(mut s, .Front) } }
     if s.mine.tally.fresh && s.mine.tally.on {
         let from = s.fact(uri).start
         if far > 10_000 || far >= from && from > 0 { s.mine.tally.fresh = false }
@@ -260,8 +261,11 @@ fn own(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go(i) => {
             if i >= s.mine.picks.len() { return }
             let pick = s.mine.picks[i].clone()
-            s.mine.go = .Some(pick.clone())
-            if s.mine.on { jot(mut s, .Page(pick.card.clone())) } else { began(mut s, s.top.clone(), mut cmds) }
+            go(mut s, pick, mut cmds)
+        }
+        .Drive(i) => {
+            let picks = s.car_picks()
+            if i < picks.len() { go(mut s, picks[i], mut cmds) }
         }
         .Resume => if s.page is .Some(p) { if p.left is .Some(_) { let q = p.clone(); begin_at(mut s, q.card, q.songs, q.left, false, mut cmds) } }
         .Pin => {
@@ -333,6 +337,10 @@ priv fn about(mut s: State, song: Song) {
     s.sheet = .About
     seek_one(mut s, song.art, SMALL)
     jot(mut s, .About(song.clone()))
+}
+priv fn go(mut s: State, pick: Pick, mut cmds: ui.Cmds<Msg>) {
+    s.mine.go = .Some(pick.clone())
+    if s.mine.on { jot(mut s, .Page(pick.card.clone())) } else { let songs: Vec<Song> = if s.demo { s.top.clone() } else { [] }; began(mut s, songs, mut cmds) }
 }
 /// Plays what `Go` was waiting for.
 priv fn began(mut s: State, songs: Vec<Song>, mut cmds: ui.Cmds<Msg>) {

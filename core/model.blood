@@ -57,6 +57,8 @@ pub enum Heard {
     SignedOut(str)
     /// Signing in stopped, and why.
     Failed(str)
+    /// Asked for from outside, by a launcher or a shell.
+    Show(Screen, bool)
     /// The diary answers.
     Told(Told)
 }
@@ -73,11 +75,14 @@ pub struct Cover { pub image: ui.ImageId, pub tint: ui.Color }
 
 @derive(Copy, Eq) pub enum Tab { Home, Search, Library }
 @derive(Copy, Eq) pub enum Repeat { Off, Context, Track }
-@derive(Copy, Eq) pub enum Sheet { None, Queue, Speakers, Shuffle, Sleep, About, Stats }
+@derive(Copy, Eq) pub enum Sheet { None, Queue, Speakers, Shuffle, Sleep, About, Stats, More }
 /// Which list a row or card is in.
 @derive(Copy, Eq) pub enum List { Recent, Top, Found, Saved, Page, Queue, Near, Kin, Tops }
 @derive(Copy, Eq) pub enum Shelf { Mixes, Albums, FoundCards, Front, Smart, NearCards }
 @derive(Copy, Eq) pub enum Grip { Mini, Cover }
+
+/// Strum’s windows: the one it’s used in, and the one for the car.
+@derive(Copy, Eq, Show) pub enum Screen { Phone, Car }
 
 pub enum Msg {
     Tab(Tab)
@@ -129,6 +134,10 @@ pub enum Msg {
     Quit
     /// Play one of the front page's picks, from where it was left.
     Go(u64)
+    /// Play one of the car screen’s.
+    Drive(u64)
+    /// Open or close a window.
+    Show(Screen, bool)
     /// Go on with the page on show from where it was left.
     Resume
     Pin
@@ -286,6 +295,11 @@ pub struct State {
     /// What was to play when Spotify had no active speaker; it goes to the next one chosen.
     pub pending: Option<strum.wire.Call> = .None
     pub mine: Mine = Mine {}
+    pub phone_open: bool = true
+    pub car_open: bool = false
+    /// The car window’s own covers.
+    pub car_covers: Map<str, Cover> = Map.new()
+    pub car_sought: Map<str, bool> = Map.new()
 }
 
 pub fn State.position(s: State) -> u64 {

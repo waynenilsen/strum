@@ -151,11 +151,16 @@ pub fn State.hear(mut s: State, h: Heard, mut cmds: ui.Cmds<Msg>) {
             s.gate_note = ""
             s.load()
         }
+        .Show(which, on) => show_screen(mut s, which, on, mut cmds)
         .Told(t) => learned(mut s, t, mut cmds)
         .SignedOut(why) => {
             let clean = State { gate: .Start, client: s.client.clone(), gate_note: why.clone(), now_ns: s.now_ns, volume: s.volume, deck: s.deck, query_no: s.query_no + 1, settle_no: s.settle_no + 1, start_no: s.start_no + 1 }
             for k in s.covers.keys() { clean.covers.put(k.clone(), s.covers.get(k) ?? Cover { image: ui.ImageId.none(), tint: ui.Color.from_rgb(0, 1.0) }); clean.sought.put(k.clone(), true) }
             clean.mine.on = s.mine.on
+            clean.phone_open = s.phone_open
+            clean.car_open = s.car_open
+            clean.car_covers = s.car_covers.clone()
+            clean.car_sought = s.car_sought.clone()
             clean.mine.saver = s.mine.saver
             s = clean
             jot(mut s, .Leave)
@@ -537,7 +542,8 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToastDone(no) => if no == s.toast_no { s.toast = ""; s.mine.act = .None }
         .SignOut => s.orders.push(.SignOut)
         .Quit => cmds.quit()
-        .Go(_) | .Resume | .Pin | .Mix(_) | .Sort(_) | .SleepIn(_) | .SleepSong | .SleepOff | .Act | .About(_, _) | .AboutNow | .AddNext | .StartHere | .StartFirst | .Never(_) | .Stats(_) | .Saver | .Import | .Forget => {}
+        .Show(which, on) => show_screen(mut s, which, on, mut cmds)
+        .Drive(_) | .Go(_) | .Resume | .Pin | .Mix(_) | .Sort(_) | .SleepIn(_) | .SleepSong | .SleepOff | .Act | .About(_, _) | .AboutNow | .AddNext | .StartHere | .StartFirst | .Never(_) | .Stats(_) | .Saver | .Import | .Forget => {}
     }
 }
 

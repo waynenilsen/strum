@@ -6,3 +6,8 @@ Exec=strum
 Icon=strum
 Categories=AudioVideo;Audio;Player;
 Keywords=music;spotify;
+Actions=car;
+
+[Desktop Action car]
+Name=Car Screen
+Exec=strum --car
