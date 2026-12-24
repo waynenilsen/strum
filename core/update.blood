@@ -42,6 +42,9 @@ fn tell_deck(mut s: State, move text: str) { if s.deck is .Ready { s.orders.push
 fn start(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
     if s.demo { return }
     if !s.here { tell(mut s, move call, mut cmds); return }
+    // Asked for here since, so what was doubtful is over, and Soloist has to say it's on again.
+    if s.lost { s.lost = false; s.loaded = false }
+    s.yielded = false
     s.starting = true
     s.waiting = true
     s.playing = true
@@ -55,6 +58,23 @@ fn start(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
     s.start_no += 1
     cmds.after(std.time.millis(15000), .Late(s.start_no))
     tell(mut s, if call.path == "/me/player/play" { strum.wire.on_device(call, s.me) } else { call }, mut cmds)
+}
+/// Another speaker has taken over. Whatever was still on its way here is dropped, so that nothing
+/// Strum asked for earlier takes the sound back.
+fn give_way(mut s: State) {
+    hold(mut s)
+    s.here = false
+    s.loaded = false
+    s.starting = false
+    s.waiting = false
+    s.playing = false
+    s.pending = .None
+    s.start_no += 1
+    s.lost = false
+    s.yielded = true
+    s.talk.land = .None
+    s.talk.tapping = false
+    s.refresh()
 }
 /// The song and what follows it, from where it stands.
 fn start_over(mut s: State, mut cmds: ui.Cmds<Msg>) { if s.song is .Some(_) {
@@ -517,6 +537,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let on = s.loaded
                 s.here = false
                 s.loaded = false
+                s.lost = false
                 s.starting = false
                 s.waiting = false
                 s.start_no += 1
@@ -546,10 +567,11 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if s.demo { if is_talk(s.lead()) { s.playing = false } else { skip(mut s, true, mut cmds) } } else if !s.here { ask(mut s, .Player, strum.wire.player()) }
             }
         }
-        .Again(no) => if no == s.start_no && s.starting {
+        .Again(no) => if no == s.start_no && s.starting && !s.lost {
             let call = std.mem.take(mut s.pending)
             if move call is .Some(c) { ask(mut s, .Told(c.clone()), c) }
         }
+        .Lost(no) => if no == s.lost_no && s.lost { give_way(mut s) }
         .Late(no) => if no == s.start_no && s.starting { cannot(mut s, "That didn’t start. Try again.", mut cmds) }
         .Poll => if !s.here { ask(mut s, .Player, strum.wire.player()) }
         .Wake => {

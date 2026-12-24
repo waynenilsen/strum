@@ -90,18 +90,24 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
     // Just after a change of speaker, news of who's playing is from before it.
     if f.is_active is .Some(on) {
         if on && (s.here || !s.settling) {
-            if !s.loaded { s.loaded = true; s.here = true; s.speaker = HERE; for m in ["get_state", "get_queue"] { s.orders.push(.Say(deck_do(m))) } }
-        } else if !on && s.loaded && !s.starting {
+            if s.lost {
+                // It was only for a moment. What was held back meanwhile goes on.
+                s.lost = false
+                s.orders.push(.Say(deck_do("get_state")))
+                if s.pending is .Some(_) { cmds.after(std.time.millis(1000), .Again(s.start_no)) }
+            }
+            if !s.loaded { s.yielded = false; s.loaded = true; s.here = true; s.speaker = HERE; for m in ["get_state", "get_queue"] { s.orders.push(.Say(deck_do(m))) } }
+        } else if !on && s.loaded && !s.lost {
             // Another speaker took over.
-            s.loaded = false
-            s.waiting = false
-            s.here = false
-            s.playing = false
-            s.refresh()
+            if !s.starting { give_way(mut s) } else {
+                s.lost = true
+                s.lost_no += 1
+                cmds.after(std.time.millis(2000), .Lost(s.lost_no))
+            }
         }
     }
     // While it isn't the one playing, Soloist tells what others play. The account's player covers that.
-    if !s.loaded { return }
+    if !s.loaded || s.lost { return }
     if f.item is .Some(t) {
         if move song_from(t) is .Some(x) {
             let now = if s.song is .Some(old) { old.uri.clone() } else { "" }
@@ -170,6 +176,6 @@ pub fn State.deck_at(mut s: State, at: Deck, note: str, mut cmds: ui.Cmds<Msg>) 
         if move waiting is .Some(call) { if s.here { start(mut s, call, mut cmds) } else { s.pending = .Some(call) } }
         return
     }
-    if s.loaded { hold(mut s); s.loaded = false; s.starting = false; s.waiting = false; s.playing = false }
+    if s.loaded { hold(mut s); s.loaded = false; s.lost = false; s.starting = false; s.waiting = false; s.playing = false }
     if s.here && s.pending is .Some(_) && !(at is .Starting) && s.gate is .Open { s.gate = .Setup }
 }

@@ -30,6 +30,12 @@ fn sounding(w: view std.sync.Shared<std.sync.Mutex<World>>) -> str {
     }
     said.clone()
 }
+/// Someone picks the speaker called `name` in Spotify's own app.
+fn moved(w: view std.sync.Shared<std.sync.Mutex<World>>, name: str) {
+    on(w) { mut w => let p = w.sim.settle("demo"); for k in w.sim.db.devices.all() { if k.name.starts_with(name) { p.device = k.id.clone() } }; w.sim.keep("demo", p) }
+}
+/// How many requests so far could have changed what plays, or where.
+fn pushes(w: view std.sync.Shared<std.sync.Mutex<World>>) -> u64 { on(w) { mut w => let n = 0u64; for a in w.asked { if !a.starts_with("GET ") && a.contains("/v1/me/player") { n += 1 } }; n } }
 fn id(name: str) -> str { strum.sim.id_for("track ${name}") }
 
 test "from nothing to music: the key, the download, being picked, playing" {
@@ -189,14 +195,43 @@ test "someone else's speaker takes over, and Strum follows" {
         defer r.close()
         r.does(.Play(.Found, 0))
         r.run(w, 1000)
-        on(w) { mut w => let p = w.sim.settle("demo"); for k in w.sim.db.devices.all() { if k.name.starts_with("Kitchen") { p.device = k.id.clone() } }; w.sim.keep("demo", p) }
-        r.run(w, 3000)
+        moved(w, "Kitchen")
+        let before = pushes(w)
+        for _ in 0..4u64 { r.run(w, 3000); r.does(.Poll); assert sounding(w).starts_with("elsewhere") }
+        assert pushes(w) == before
         assert !r.s.here && r.s.speaker.starts_with("Kitchen")
         r.does(.Sheet(.Speakers))
         r.run(w, 500)
         for i in 0..r.s.speakers.len() { if r.s.speakers[i].id.is_empty() { r.does(.Speaker(i)); break } }
         r.run(w, 3000)
         assert r.s.here && sounding(w).starts_with("here")
+    }
+}
+test "a speaker picked elsewhere while a song is being started here isn't fought over" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.does(.Play(.Found, 0))
+        r.run(w, 1000)
+        assert sounding(w).starts_with("here")
+        fault(w, "unlisted", 4)
+        r.does(.Play(.Found, 1))
+        r.run(w, 500)
+        moved(w, "Kitchen")
+        for _ in 0..16u64 { r.run(w, 500); assert sounding(w).starts_with("elsewhere") }
+        assert !r.s.here && !r.s.starting && r.s.pending is .None && r.s.speaker.starts_with("Kitchen")
+        // Asked for here again, it plays here again.
+        on(w) { mut w => w.sim.db.put("fault", "unlisted", "-") }
+        r.does(.Sheet(.Speakers))
+        r.run(w, 500)
+        for i in 0..r.s.speakers.len() { if r.s.speakers[i].id.is_empty() { r.does(.Speaker(i)); break } }
+        r.run(w, 3000)
+        assert r.s.here && r.s.loaded && sounding(w).starts_with("here")
+        r.does(.Play(.Found, 1))
+        r.run(w, 1000)
+        assert sounding(w) == "here ${id("Hungarian Dance No. 5")}" && r.s.playing
     }
 }
 test "Spotify not knowing the new speaker yet is waited out" {

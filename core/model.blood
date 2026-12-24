@@ -133,6 +133,8 @@ pub enum Msg {
     Late(u64)
     /// Ask again for what this computer wasn't ready to play.
     Again(u64)
+    /// Soloist said a while ago that another speaker took over. If it still stands, it's true.
+    Lost(u64)
     ToastDone(u64)
     SignOut
     Quit
@@ -244,6 +246,12 @@ pub struct State {
     pub starting: bool = false
     pub start_no: u64 = 0
     pub tries: u64 = 0
+    /// While a song was being started, Soloist said another speaker took over. It says so for a moment
+    /// on some starts too, so this waits to be sure; until then nothing more is asked for.
+    pub lost: bool = false
+    pub lost_no: u64 = 0
+    /// Another speaker just took over: Spotify's first answer may be from before it.
+    pub yielded: bool = false
     /// The song that was on before: late news of it is no news.
     pub leaving: str = ""
     pub queue_asked: bool = false
