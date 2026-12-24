@@ -1,4 +1,4 @@
-/// Strum's state, behavior and screens, shared by the native and browser builds. No I/O in here.
+/// Strum's state, behavior and screens, with no I/O in here.
 Package {
     name: "strum"
     deps: [Dep { name: "ui", allow_ffi: true }]

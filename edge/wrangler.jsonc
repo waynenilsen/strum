@@ -1,9 +1,0 @@
-{
-  "name": "strum",
-  "main": "worker.js",
-  "compatibility_date": "2025-06-01",
-  "workers_dev": false,
-  "preview_urls": false,
-  "routes": [{ "pattern": "strum.waynenilsen.com", "custom_domain": true }],
-  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"] }]
-}
