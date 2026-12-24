@@ -188,6 +188,91 @@ test "another speaker taking over is followed, and once it's gone songs play her
     assert s.here && s.loaded && s.speaker == HERE
 }
 
+/// The same as `snap`, for a list played through from `context`.
+priv fn snap_in(context: str, u: str, status: str, ms: u64) -> str { snap(u, status, ms).replace("\"volume\":50", "\"volume\":50,\"context\":{\"uri\":\"${context}\",\"entity_type\":\"unknown\",\"decorations\":{}}") }
+
+test "a list that has stopped lets go of the account, and goes on from there" {
+    let s = playing(1)
+    s.past = [song(0)]
+    says(mut s, snap_in("spotify:webapi:0OKY", "t1", "playing", 3000))
+    tap(mut s, .Toggle)
+    let first = s.idle_no
+    // Played again in between, the time starts over.
+    tap(mut s, .Toggle)
+    tap(mut s, .Free(first))
+    tap(mut s, .Toggle)
+    tap(mut s, .Free(first))
+    assert s.loaded && told(mut s) == "{pause}{play}{pause}"
+    settle(mut s)
+    let _ = told(mut s)
+    says(mut s, snap_in("spotify:webapi:0OKY", "t1", "paused", 3000))
+    s.asks = []
+    tap(mut s, .Free(s.idle_no))
+    assert told(mut s) == "{deactivate}" && !s.loaded && s.here
+    says(mut s, GONE)
+    says(mut s, "{\"type\":\"playback_changed\",\"status\":\"paused\"}")
+    assert s.here && s.asks.is_empty() && s.position() == 3000
+    tap(mut s, .Toggle)
+    assert asked(s) == r#"/me/player/play?device_id=me {"uris":["t0","t1","t2","t3","t4"],"offset":{"uri":"t1"},"position_ms":3000}"#
+    says(mut s, ACTIVE)
+    says(mut s, snap_in("spotify:webapi:1", "t1", "playing", 3000))
+    assert s.loaded && s.playing && !s.freed
+}
+
+test "let go of here and put on elsewhere, playing is followed" {
+    let s = playing(1)
+    says(mut s, snap_in("spotify:webapi:0OKY", "t1", "paused", 3000))
+    tap(mut s, .Wake)
+    tap(mut s, .Free(s.idle_no))
+    assert told(mut s).contains("{deactivate}")
+    says(mut s, GONE)
+    assert s.here && s.asks.is_empty()
+    says(mut s, snap_in("spotify:album:9", "other", "playing", 0).replace("\"is_active\":true", "\"is_active\":false"))
+    assert !s.here && uri(s) == "t1" && s.asks.len() == 2
+}
+
+test "an album or a playlist stays, paused or not" {
+    let s = playing(1)
+    says(mut s, snap_in("spotify:playlist:p", "t1", "paused", 3000))
+    tap(mut s, .Wake)
+    tap(mut s, .Free(s.idle_no))
+    assert !s.idle && s.loaded && told(mut s).is_empty()
+}
+
+test "a shuffled playlist goes on within the playlist, and so does its queue" {
+    let s = five()
+    s.context = "spotify:playlist:p"
+    s.list = [song(1), song(2), song(3)]
+    s.song = .Some(song(2))
+    s.queue = [song(3), song(9)]
+    s.shuffle = true
+    s.base_ms = 700
+    tap(mut s, .Toggle)
+    assert told(mut s) == "{set_shuffle,enabled:true}"
+    assert asked(s) == r#"/me/player/play?device_id=me {"context_uri":"spotify:playlist:p","offset":{"uri":"t2"},"position_ms":700}"#
+    s.shuffle = false
+    tap(mut s, .Play(.Queue, 0))
+    assert asked(s).contains(r#"{"context_uri":"spotify:playlist:p","offset":{"uri":"t3"}}"#)
+    // What Spotify adds of its own after the end isn't in the playlist.
+    tap(mut s, .Play(.Queue, 0))
+    assert asked(s).contains(r#"{"uris":["t9"]"#)
+}
+
+test "a list Spotify won't transfer is put on where it's wanted instead" {
+    let s = playing(1)
+    says(mut s, snap_in("spotify:webapi:0OKY", "t1", "playing", 3000))
+    s.speakers = [Speaker { id: "", name: HERE, active: true }, Speaker { id: "mac", name: "MacBook", active: false }]
+    tap(mut s, .Speaker(1))
+    assert !s.here && asked(s).starts_with(r#"/me/player/play?device_id=mac {"uris":["t1","t2","t3","t4"]"#) && asked(s).contains("\"position_ms\":3000")
+    says(mut s, GONE)
+    settle(mut s)
+    tap(mut s, .Speaker(0))
+    assert asked(s) == r#"/me/player {"device_ids":["me"],"play":true}"#
+    let c = ui.Cmds.new<Msg>()
+    s.reply(.Told(strum.wire.transfer("me")), 403, "{}", mut c)
+    assert s.starting && asked(s).starts_with(r#"/me/player/play?device_id=me {"uris":["t1""#) && s.toast.is_empty()
+}
+
 test "an answer from before another speaker took over is passed over" {
     let s = playing(0)
     says(mut s, GONE)

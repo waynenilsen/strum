@@ -45,6 +45,8 @@ fn start(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
     // Asked for here since, so what was doubtful is over, and Soloist has to say it's on again.
     if s.lost { s.lost = false; s.loaded = false }
     s.yielded = false
+    s.freed = false
+    s.loose = false
     s.starting = true
     s.waiting = true
     s.playing = true
@@ -71,6 +73,7 @@ fn give_way(mut s: State) {
     s.pending = .None
     s.start_no += 1
     s.lost = false
+    s.freed = false
     s.yielded = true
     s.talk.land = .None
     s.talk.tapping = false
@@ -78,10 +81,48 @@ fn give_way(mut s: State) {
 }
 /// The song and what follows it, from where it stands.
 fn start_over(mut s: State, mut cmds: ui.Cmds<Msg>) { if s.song is .Some(_) {
-    // Within its list Spotify knows everything that follows, not just what's sent along.
-    let call = if s.context.is_empty() || s.shuffle || s.picked > 0 { strum.wire.play_at(lineup(s), s.base_ms) } else { strum.wire.play_in(s.context, s.lead(), s.base_ms) }
+    // Within its list Spotify knows everything that follows, not just what's sent along, and can move it to
+    // another speaker.
+    let within = !s.context.is_empty() && s.picked == 0
+    if within && s.shuffle && s.here { tell_deck(mut s, deck_switch("set_shuffle", true)) }
+    let call = if within { strum.wire.play_in(s.context, s.lead(), s.base_ms) } else { whole(s) }
     start(mut s, call, mut cmds)
 } }
+/// The songs before this one that are sent along even when there are plenty to follow.
+const BACK: u64 = 10
+/// Everything there is of a list, to go on where it stands: some songs to go back to, this one, and what follows.
+fn whole(s: State) -> strum.wire.Call {
+    let next = lineup(s)
+    let uri = s.lead()
+    if is_talk(uri) { return strum.wire.play_at(next, s.base_ms) }
+    let from = s.past.len()
+    let most = std.num.max(BACK, 100 - std.num.min(next.len(), 100))
+    // The song is found by its name, so it can't be there twice before its place.
+    while from > 0 && s.past.len() - from < most && s.past[from - 1].uri != uri && !is_talk(s.past[from - 1].uri) { from -= 1 }
+    if from == s.past.len() { return strum.wire.play_at(next, s.base_ms) }
+    let uris: Vec<str> = []
+    for i in from..s.past.len() { uris.push(s.past[i].uri.clone()) }
+    for x in next { if uris.len() < 100 { uris.push(x.clone()) } }
+    strum.wire.play_among(uris, uri, s.base_ms)
+}
+/// How long a list has to have stopped before Soloist stops being the speaker in use.
+const REST_MS: i64 = 5000
+/// Watches for a list that has stopped. While one is on here Spotify's apps can't pick another speaker, and
+/// nobody misses this one while it's silent. It costs no request: only Soloist is told.
+fn rest(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let idle = s.here && s.loaded && s.loose && !s.playing && !s.waiting && !s.starting
+    if idle && !s.idle {
+        s.idle_no += 1
+        cmds.after(std.time.millis(REST_MS), .Free(s.idle_no))
+    }
+    s.idle = idle
+}
+fn let_go(mut s: State) {
+    hold(mut s)
+    tell_deck(mut s, deck_do("deactivate"))
+    s.loaded = false
+    s.freed = true
+}
 
 /// Puts `song` on the player's face.
 fn show(mut s: State, was: Song) {
@@ -257,7 +298,10 @@ priv fn play_from(mut s: State, l: List, at: u64, mut cmds: ui.Cmds<Msg>) {
     // A short way ahead is as good as pressing next that often, and what follows stays as it was.
     if ahead && s.here && s.loaded && at < 10 { for _ in 0..at + 1 { tell_deck(mut s, deck_do("skip_next")) }; quiet(mut s, mut cmds); return }
     // Within an album or a playlist Spotify knows what follows, however long it is.
-    let call = if ahead || s.context.is_empty() { strum.wire.play("", lineup(s), s.lead()) } else { strum.wire.play(s.context, [], s.lead()) }
+    let known = false
+    for x in s.list { if x.uri == s.lead() { known = true; break } }
+    let within = !s.context.is_empty() && (!ahead || (known && !s.shuffle && s.picked == 0))
+    let call = if !within { strum.wire.play("", lineup(s), s.lead()) } else { strum.wire.play(s.context, [], s.lead()) }
     start(mut s, call, mut cmds)
 }
 fn State.lead(s: State) -> str { if s.song is .Some(x) { x.uri.clone() } else { "" } }
@@ -341,6 +385,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     own(mut s, msg, mut cmds)
     act(mut s, move msg, mut cmds)
     keep_count(mut s, mut cmds)
+    rest(mut s, mut cmds)
 }
 
 fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -534,15 +579,16 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             if s.here {
                 hold(mut s)
-                let on = s.loaded
+                let on = s.loaded && !s.loose
                 s.here = false
+                s.freed = false
                 s.loaded = false
                 s.lost = false
                 s.starting = false
                 s.waiting = false
                 s.start_no += 1
-                // What's playing moves as it is; what isn't has to be told.
-                if !on && s.pending is .None { if s.song is .Some(_) { s.playing = true; tell(mut s, strum.wire.on_device(strum.wire.play_at(lineup(s), s.base_ms), id), mut cmds); return } }
+                // What's playing moves as it is, if Spotify can move it; what isn't has to be told.
+                if !on && s.pending is .None { if s.song is .Some(_) { s.playing = true; tell(mut s, strum.wire.on_device(whole(s), id), mut cmds); return } }
             }
             let waiting = std.mem.take(mut s.pending)
             if move waiting is .Some(call) {
@@ -572,6 +618,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if move call is .Some(c) { ask(mut s, .Told(c.clone()), c) }
         }
         .Lost(no) => if no == s.lost_no && s.lost { give_way(mut s) }
+        .Free(no) => if no == s.idle_no && s.idle { let_go(mut s) }
         .Late(no) => if no == s.start_no && s.starting { cannot(mut s, "That didn’t start. Try again.", mut cmds) }
         .Poll => if !s.here { ask(mut s, .Player, strum.wire.player()) }
         .Wake => {

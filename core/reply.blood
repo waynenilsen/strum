@@ -249,6 +249,8 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
             s.settling = false
             // Trying again now could take the sound back from another speaker.
             if s.lost { s.pending = .Some(call.clone()); return }
+            // A list that's no album or playlist can't be moved over, but it can be put on here.
+            if status == 403 && call.path == "/me/player" && s.song is .Some(_) { start(mut s, whole(s), mut cmds); return }
             // A computer that has just come up takes Spotify a moment to notice.
             if status == 404 && s.tries < 8 {
                 s.tries += 1

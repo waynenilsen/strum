@@ -13,6 +13,10 @@ namespace strum
 @derive(std.Json) priv struct Thing { uri: Option<str>, decorations: Option<Trim> }
 @derive(std.Json) priv struct Place { position_ms: Option<f64>, timestamp_ms: Option<f64>, speed: Option<f64> }
 @derive(std.Json) priv struct Modes { shuffle: Option<bool>, repeat: Option<str>, playback_speed: Option<f64> }
+/// The album, the playlist or whatever else is played through. Only its name matters.
+@derive(std.Json) priv struct Source { uri: Option<str> }
+/// What Spotify calls a list of songs that is neither.
+const LOOSE: str = "spotify:webapi"
 @derive(std.Json) priv struct Waiting { source: Option<str>, item: Option<Thing> }
 /// Every event's fields in one: each event has some of them.
 @derive(std.Json) priv struct Frame {
@@ -21,6 +25,7 @@ namespace strum
     is_active: Option<bool>
     status: Option<str>
     item: Option<Thing>
+    context: Option<Source>
     position: Option<Place>
     volume: Option<f64>
     options: Option<Modes>
@@ -35,7 +40,7 @@ namespace strum
 @derive(std.Json) priv struct Level { @std.Json(rename: "type") kind: str, command: str, volume: u64 }
 @derive(std.Json) priv struct Add { @std.Json(rename: "type") kind: str, command: str, uri: str }
 
-/// A command with nothing more to say: play, pause, skip_next, skip_prev, activate, get_state, get_queue.
+/// A command with nothing more to say: play, pause, skip_next, skip_prev, activate, deactivate, get_state, get_queue.
 pub fn deck_do(command: str) -> str { std.json.encode(Plain { kind: "command", command: command.clone() }) }
 pub fn deck_seek(ms: u64) -> str { std.json.encode(Move { kind: "command", command: "seek", position_ms: ms }) }
 pub fn deck_loud(pct: u64) -> str { std.json.encode(Level { kind: "command", command: "set_volume", volume: pct }) }
@@ -96,7 +101,7 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
                 s.orders.push(.Say(deck_do("get_state")))
                 if s.pending is .Some(_) { cmds.after(std.time.millis(1000), .Again(s.start_no)) }
             }
-            if !s.loaded { s.yielded = false; s.loaded = true; s.here = true; s.speaker = HERE; for m in ["get_state", "get_queue"] { s.orders.push(.Say(deck_do(m))) } }
+            if !s.loaded { s.yielded = false; s.freed = false; s.loaded = true; s.here = true; s.speaker = HERE; for m in ["get_state", "get_queue"] { s.orders.push(.Say(deck_do(m))) } }
         } else if !on && s.loaded && !s.lost {
             // Another speaker took over.
             if !s.starting { give_way(mut s) } else {
@@ -106,8 +111,11 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
             }
         }
     }
+    // Let go of here, and put on somewhere else since.
+    if s.freed && f.is_active is .Some(false) && text(f.status) == "playing" { give_way(mut s) }
     // While it isn't the one playing, Soloist tells what others play. The account's player covers that.
     if !s.loaded || s.lost { return }
+    if f.context is .Some(from) { s.loose = text(from.uri).starts_with(LOOSE) }
     if f.item is .Some(t) {
         if move song_from(t) is .Some(x) {
             let now = if s.song is .Some(old) { old.uri.clone() } else { "" }

@@ -148,7 +148,7 @@ priv fn Soloist.snapshot(d: Soloist, s: Sim, p: Player, status: str) -> str {
     let j = J.new()
     j.obj(); j.s("type", "playback_state"); j.s("status", status)
     j.key("item"); thing(s, mut j, now_on(p))
-    j.key("context"); j.obj(); j.s("uri", p.context); j.s("entity_type", if p.context.is_empty() { "" } else { p.context.split(":")[1] }); j.key("decorations"); j.obj(); j.end(); j.end()
+    j.key("context"); j.obj(); j.s("uri", p.context); j.s("entity_type", if p.context.is_empty() { "" } else if p.context.starts_with(LOOSE) { "unknown" } else { p.context.split(":")[1] }); j.key("decorations"); j.obj(); j.end(); j.end()
     place(mut j, s, p, status == "playing")
     j.n("volume", d.level(s)); j.b("is_active", p.device == d.id)
     modes(mut j, p)
