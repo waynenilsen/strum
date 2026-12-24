@@ -5,6 +5,7 @@ const HELP: str = "strum-cli: Strum without a screen
 
   signin CLIENT_ID [--playback]    sign in; prints the address to open in a browser
   signout
+  picture IN.jpg OUT.rgba          decode a cover
   get PATH                         ask the Web API, as in: get /me
   play URI... [--at MS]            play tracks one after another, printing what happens
                                    and taking pause, resume, next, seek MS, loud 0-100 and quit
@@ -55,6 +56,12 @@ priv fn run(args: Vec<str>, sim: str) -> u8
                 strum.live.AuthError.Later => { say("couldn't reach Spotify"); 1 },
                 std.sys.IoError { path: p, .. } => { say("trouble with ${p}"); 1 },
             }
+        },
+        "picture" => {
+            let p = try { strum.live.picture(std.sys.Fs.read(args[1])?)? } catch { strum.live.BadPicture { .. } => { say("not a picture Strum can read"); return 1 }, std.sys.IoError { path: q, .. } => { say("trouble with ${q}"); return 1 } }
+            std.sys.Fs.write(args[2], p.rgba)?
+            say("${p.w}x${p.h}")
+            0
         },
         "signout" => { l.sign_out(""); 0 },
         "get" => {

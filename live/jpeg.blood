@@ -1,0 +1,402 @@
+/// A JPEG decoder for album covers: baseline and progressive Huffman, 8 bits, gray or YCbCr.
+namespace strum.live
+
+pub struct BadPicture {}
+pub struct Picture { pub w: u64, pub h: u64, pub rgba: Vec<u8> }
+
+/// The largest cover side worth decoding.
+const BIG: u64 = 2000
+
+priv struct Codes { ready: bool, look: Vec<u16>, max: Vec<i32>, first: Vec<i32>, vals: Vec<u8> }
+priv struct Part { id: u8, h: u64, v: u64, quant: u64, dc: u64, ac: u64, wide: u64, high: u64, coef: Vec<i16>, last: i32 }
+priv struct Jpeg {
+    d: Vec<u8>
+    at: u64
+    bits: u64
+    have: u32
+    /// Zero-bits still to be handed out after a marker cut the data short.
+    dry: bool
+    run: u64
+    quant: Vec<Vec<i32>>
+    codes: Vec<Codes>
+    parts: Vec<Part>
+    w: u64
+    h: u64
+    progressive: bool
+    restart: u64
+}
+
+const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+]
+
+priv fn Jpeg.byte(mut j: Jpeg) -> u64 fails { BadPicture } {
+    if j.at >= j.d.len() { fail BadPicture {} }
+    let b = j.d[j.at]
+    j.at += 1
+    b.to_u64()
+}
+priv fn Jpeg.word(mut j: Jpeg) -> u64 fails { BadPicture } { let a = j.byte()?; a * 256 + j.byte()? }
+
+/// Makes sure 24 bits are at hand. Past a marker there are only zeros.
+priv fn Jpeg.fill(mut j: Jpeg) {
+    while j.have <= 48u32 {
+        let b = 0u64
+        if !j.dry && j.at < j.d.len() {
+            b = j.d[j.at].to_u64()
+            if b == 255 {
+                let n = if j.at + 1 < j.d.len() { j.d[j.at + 1] } else { 0xd9u8 }
+                if n == 0u8 { j.at += 2 } else { j.dry = true; b = 0 }
+            } else { j.at += 1 }
+        }
+        j.bits = (j.bits << 8) | b
+        j.have += 8u32
+    }
+}
+priv fn Jpeg.take(mut j: Jpeg, n: u32) -> i32 {
+    if n == 0u32 { return 0i32 }
+    if j.have < n { j.fill() }
+    j.have -= n
+    ((j.bits >> j.have) & ((1u64 << n) - 1)).to_i32()
+}
+/// Reads an `n`-bit number in JPEG's signed form.
+priv fn Jpeg.signed(mut j: Jpeg, n: u32) -> i32 {
+    if n == 0u32 { return 0i32 }
+    let v = j.take(n)
+    if v < (1i32 << (n - 1u32).to_i32()) { v - (1i32 << n.to_i32()) + 1i32 } else { v }
+}
+priv fn Jpeg.symbol(mut j: Jpeg, t: u64) -> u32 fails { BadPicture } {
+    if j.have < 16u32 { j.fill() }
+    let top = ((j.bits >> (j.have - 9u32)) & 511)
+    let quick = j.codes[t].look[top]
+    if quick != 0u16 {
+        j.have -= (quick >> 8).to_u32()
+        return (quick & 255u16).to_u32()
+    }
+    let code = ((j.bits >> (j.have - 9u32)) & 511).to_i32()
+    let n = 9u64
+    while n < 16 {
+        n += 1
+        code = ((j.bits >> (j.have - n.to_u32())) & ((1u64 << n) - 1)).to_i32()
+        if code <= j.codes[t].max[n] {
+            let at = (j.codes[t].first[n] + code).to_u64()
+            if at >= j.codes[t].vals.len() { break }
+            j.have -= n.to_u32()
+            return j.codes[t].vals[at].to_u32()
+        }
+    }
+    fail BadPicture {}
+}
+
+priv fn Jpeg.huffman(mut j: Jpeg, end: u64) fails { BadPicture } {
+    while j.at < end {
+        let which = j.byte()?
+        let slot = (which >> 4) * 4 + (which & 15)
+        if slot >= 8 || (which & 15) > 3 { fail BadPicture {} }
+        let counts: Vec<u64> = [0]
+        let total = 0u64
+        for _ in 0..16u64 { let c = j.byte()?; counts.push(c); total += c }
+        if total > 256 { fail BadPicture {} }
+        let c = Codes { ready: true, look: [], max: [], first: [], vals: [] }
+        for _ in 0..total { c.vals.push(j.byte()?.to_u8()) }
+        for _ in 0..512u64 { c.look.push(0u16) }
+        for _ in 0..17u64 { c.max.push(-1i32); c.first.push(0i32) }
+        let code = 0i32
+        let k = 0u64
+        for n in 1..17u64 {
+            c.first[n] = k.to_i32() - code
+            for _ in 0..counts[n] {
+                if n <= 9 {
+                    let from = code.to_u64() << (9 - n).to_u32()
+                    for q in from..from + (1u64 << (9 - n).to_u32()) {
+                        if q >= 512 { fail BadPicture {} }
+                        c.look[q] = (n.to_u16() << 8) | c.vals[k].to_u16()
+                    }
+                }
+                code += 1i32
+                k += 1
+            }
+            if counts[n] > 0 { c.max[n] = code - 1i32 }
+            code = code << 1i32
+        }
+        j.codes[slot] = c
+    }
+}
+
+priv fn Jpeg.frame(mut j: Jpeg) fails { BadPicture } {
+    if j.byte()? != 8 || j.parts.len() > 0 { fail BadPicture {} }
+    j.h = j.word()?
+    j.w = j.word()?
+    let n = j.byte()?
+    if j.w == 0 || j.h == 0 || j.w > BIG || j.h > BIG || (n != 1 && n != 3) { fail BadPicture {} }
+    let (hs, vs) = (1u64, 1u64)
+    for _ in 0..n {
+        let id = j.byte()?.to_u8()
+        let hv = j.byte()?
+        let q = j.byte()?
+        let (h, v) = if n == 1 { (1u64, 1u64) } else { (hv >> 4, hv & 15) }
+        if h == 0 || v == 0 || h > 4 || v > 4 || q > 3 { fail BadPicture {} }
+        hs = std.num.max(hs, h)
+        vs = std.num.max(vs, v)
+        j.parts.push(Part { id, h, v, quant: q, dc: 0, ac: 0, wide: 0, high: 0, coef: [], last: 0i32 })
+    }
+    for i in 0..n {
+        // Whole groups of blocks, whatever the picture's edge.
+        let wide = (j.w + 8 * hs - 1) / (8 * hs) * j.parts[i].h
+        let high = (j.h + 8 * vs - 1) / (8 * vs) * j.parts[i].v
+        j.parts[i].wide = wide
+        j.parts[i].high = high
+        let c: Vec<i16> = []
+        c.reserve(wide * high * 64)
+        for _ in 0..wide * high * 64 { c.push(0i16) }
+        j.parts[i].coef = c
+    }
+}
+
+priv fn narrow(v: i32) -> i16 { std.num.clamp(v, -32768i32, 32767i32).to_i16() }
+
+/// Decodes one block's share of a scan.
+priv fn Jpeg.block(mut j: Jpeg, p: u64, at: u64, from: u64, to: u64, high: u32, low: u32) fails { BadPicture } {
+    let (dc, ac) = (j.parts[p].dc, 4 + j.parts[p].ac)
+    let k = from
+    if k == 0 {
+        if high == 0u32 {
+            if !j.codes[dc].ready { fail BadPicture {} }
+            let n = j.symbol(dc)?
+            if n > 11u32 { fail BadPicture {} }
+            let d = j.signed(n)
+            j.parts[p].last = j.parts[p].last.wrapping_add(d)
+            j.parts[p].coef[at] = narrow(j.parts[p].last << low.to_i32())
+        } else if j.take(1u32) == 1i32 { j.parts[p].coef[at] = j.parts[p].coef[at] | (1i16 << low.to_i16()) }
+        k = 1
+    }
+    if k > to { return }
+    if !j.codes[ac].ready { fail BadPicture {} }
+    if high == 0u32 {
+        if j.run > 0 { j.run -= 1; return }
+        while k <= to {
+            let s = j.symbol(ac)?
+            let (zeros, n) = ((s >> 4).to_u64(), s & 15u32)
+            if n == 0u32 {
+                if zeros == 15 { k += 16; continue }
+                if j.progressive { j.run = (1u64 << zeros.to_u32()) - 1 + j.take(zeros.to_u32()).to_u64() }
+                break
+            }
+            k += zeros
+            if k > 63 { fail BadPicture {} }
+            j.parts[p].coef[at + ZIGZAG[k].to_u64()] = narrow(j.signed(n) << low.to_i32())
+            k += 1
+        }
+        return
+    }
+    // Later passes add one bit to what's there, and slip in new values between.
+    let (up, down) = (1i16 << low.to_i16(), 0i16 - (1i16 << low.to_i16()))
+    if j.run == 0 {
+        while k <= to {
+            let s = j.symbol(ac)?
+            let zeros = (s >> 4).to_u64()
+            let fresh = 0i16
+            if (s & 15u32) == 0u32 {
+                if zeros < 15 { j.run = (1u64 << zeros.to_u32()) + j.take(zeros.to_u32()).to_u64(); break }
+            } else { fresh = if j.take(1u32) == 1i32 { up } else { down } }
+            while k <= to {
+                let i = at + ZIGZAG[k].to_u64()
+                if j.parts[p].coef[i] != 0i16 { j.refine(p, i, up, down) } else {
+                    if zeros == 0 { if fresh != 0i16 { j.parts[p].coef[i] = fresh }; k += 1; break }
+                    zeros -= 1
+                }
+                k += 1
+            }
+        }
+    }
+    if j.run > 0 {
+        while k <= to {
+            let i = at + ZIGZAG[k].to_u64()
+            if j.parts[p].coef[i] != 0i16 { j.refine(p, i, up, down) }
+            k += 1
+        }
+        j.run -= 1
+    }
+}
+priv fn Jpeg.refine(mut j: Jpeg, p: u64, i: u64, up: i16, down: i16) {
+    if j.take(1u32) == 0i32 { return }
+    let c = j.parts[p].coef[i]
+    if (c & up) == 0i16 || c < 0i16 { j.parts[p].coef[i] = c.wrapping_add(if c > 0i16 { up } else { down }) }
+}
+
+priv fn Jpeg.scan(mut j: Jpeg) fails { BadPicture } {
+    let n = j.byte()?
+    if n == 0 || n > j.parts.len() { fail BadPicture {} }
+    let who: Vec<u64> = []
+    for _ in 0..n {
+        let id = j.byte()?.to_u8()
+        let t = j.byte()?
+        for i in 0..j.parts.len() { if j.parts[i].id == id { who.push(i); j.parts[i].dc = (t >> 4) & 3; j.parts[i].ac = t & 3 } }
+    }
+    if who.len() != n { fail BadPicture {} }
+    let from = j.byte()?
+    let to = j.byte()?
+    let hl = j.byte()?
+    let (high, low) = ((hl >> 4).to_u32(), (hl & 15).to_u32())
+    if !j.progressive { from = 0; to = 63; high = 0u32; low = 0u32 }
+    if from > to || to > 63 || low > 13u32 || (n > 1 && from > 0) { fail BadPicture {} }
+    j.reset()
+    let (hs, vs) = (1u64, 1u64)
+    for p in j.parts { hs = std.num.max(hs, p.h); vs = std.num.max(vs, p.v) }
+    // A scan of one part holds only the blocks that show; several are interleaved in whole groups.
+    let one = who[0]
+    let across = if n == 1 { (j.w * j.parts[one].h + 8 * hs - 1) / (8 * hs) } else { (j.w + 8 * hs - 1) / (8 * hs) }
+    let down = if n == 1 { (j.h * j.parts[one].v + 8 * vs - 1) / (8 * vs) } else { (j.h + 8 * vs - 1) / (8 * vs) }
+    let done = 0u64
+    for y in 0..down { for x in 0..across {
+        if j.restart > 0 && done > 0 && done % j.restart == 0 { j.resume() }
+        if n == 1 { j.block(one, (y * j.parts[one].wide + x) * 64, from, to, high, low)? } else {
+            for p in who {
+                let (h, v, wide) = (j.parts[p].h, j.parts[p].v, j.parts[p].wide)
+                for by in 0..v { for bx in 0..h { j.block(p, ((y * v + by) * wide + x * h + bx) * 64, from, to, high, low)? } }
+            }
+        }
+        done += 1
+    } }
+    j.bits = 0
+    j.have = 0u32
+}
+priv fn Jpeg.reset(mut j: Jpeg) {
+    j.bits = 0
+    j.have = 0u32
+    j.dry = false
+    j.run = 0
+    for i in 0..j.parts.len() { j.parts[i].last = 0i32 }
+}
+/// Picks up after a restart marker.
+priv fn Jpeg.resume(mut j: Jpeg) {
+    while j.at + 1 < j.d.len() {
+        if j.d[j.at] == 255u8 && j.d[j.at + 1] >= 0xd0u8 && j.d[j.at + 1] <= 0xd7u8 { j.at += 2; break }
+        if j.d[j.at] == 255u8 && j.d[j.at + 1] != 0u8 && j.d[j.at + 1] != 255u8 { break }
+        j.at += 1
+    }
+    j.reset()
+}
+
+/// cos((2x+1)uπ/16)/2, with the first row over √2.
+priv fn cosines() -> Vec<f32> {
+    let c: [f32; 8] = [0.35355339, 0.49039264, 0.46193977, 0.41573481, 0.35355339, 0.27778512, 0.19134172, 0.09754516]
+    let t: Vec<f32> = []
+    for x in 0..8u64 { for u in 0..8u64 {
+        // The angle folded into the first quarter turn.
+        let a = (2 * x + 1) * u % 32
+        let b = if a > 16 { 32 - a } else { a }
+        t.push(if u == 0 { c[0] } else if b < 8 { c[b] * (if b == 0 { 1.41421356f32 } else { 1.0f32 }) } else if b == 8 { 0.0f32 } else { 0.0f32 - c[16 - b] })
+    } }
+    t
+}
+
+/// Turns a part's coefficients into samples, `wide * 8` to a row.
+priv fn samples(p: Part, quant: Vec<i32>, cos: Vec<f32>) -> Vec<u8> {
+    let row = p.wide * 8
+    let out: Vec<u8> = []
+    out.reserve(row * p.high * 8)
+    for _ in 0..row * p.high * 8 { out.push(128u8) }
+    let mid: [f32; 64] = [0.0f32; 64]
+    for by in 0..p.high { for bx in 0..p.wide {
+        let at = (by * p.wide + bx) * 64
+        for y in 0..8u64 {
+            let line: [f32; 8] = [0.0f32; 8]
+            let any = false
+            for u in 0..8u64 {
+                let c = p.coef[at + y * 8 + u]
+                if c != 0i16 {
+                    any = true
+                    let f = (c.to_i32() * quant[y * 8 + u]).to_f32()
+                    for x in 0..8u64 { line[x] += f * cos[x * 8 + u] }
+                }
+            }
+            for x in 0..8u64 { mid[y * 8 + x] = if any { line[x] } else { 0.0f32 } }
+        }
+        for x in 0..8u64 { for y in 0..8u64 {
+            let sum = 128.5f32
+            for v in 0..8u64 { sum += mid[v * 8 + x] * cos[y * 8 + v] }
+            out[(by * 8 + y) * row + bx * 8 + x] = std.num.clamp(sum, 0.0f32, 255.0f32).to_u8()
+        } }
+    } }
+    out
+}
+priv fn tone(v: f32) -> u8 { std.num.clamp(v + 0.5f32, 0.0f32, 255.0f32).to_u8() }
+
+pub fn picture(d: Vec<u8>) -> Picture fails { BadPicture } {
+    let j = Jpeg { d: d.clone(), at: 0, bits: 0, have: 0u32, dry: false, run: 0, quant: [], codes: [], parts: [], w: 0, h: 0, progressive: false, restart: 0 }
+    for _ in 0..4u64 { let q: Vec<i32> = []; for _ in 0..64u64 { q.push(1i32) }; j.quant.push(q) }
+    for _ in 0..8u64 { j.codes.push(Codes { ready: false, look: [], max: [], first: [], vals: [] }) }
+    if j.word()? != 0xffd8 { fail BadPicture {} }
+    let scans = 0u64
+    loop {
+        // On to the next marker.
+        while j.at < j.d.len() && j.d[j.at] != 255u8 { j.at += 1 }
+        while j.at < j.d.len() && j.d[j.at] == 255u8 { j.at += 1 }
+        if j.at >= j.d.len() { if scans > 0 { break }; fail BadPicture {} }
+        let m = j.byte()?
+        if m == 0xd9 { break }
+        if m == 0 || (m >= 0xd0 && m <= 0xd8) { continue }
+        let end = j.at + j.word()?
+        if end > j.d.len() { fail BadPicture {} }
+        match m {
+            0xc0 | 0xc1 | 0xc2 => { j.progressive = m == 0xc2; j.frame()? },
+            0xc4 => j.huffman(end)?,
+            0xdb => while j.at < end {
+                let q = j.byte()?
+                if (q & 15) > 3 { fail BadPicture {} }
+                for i in 0..64u64 { j.quant[q & 15][ZIGZAG[i].to_u64()] = (if (q >> 4) == 0 { j.byte()? } else { j.word()? }).to_i32() }
+            },
+            0xdd => j.restart = j.word()?,
+            0xda => {
+                if j.parts.len() == 0 || scans > 100 { fail BadPicture {} }
+                j.scan()?
+                scans += 1
+                continue
+            },
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => fail BadPicture {},
+            _ => {},
+        }
+        j.at = end
+    }
+    if scans == 0 { fail BadPicture {} }
+    let cos = cosines()
+    let planes: Vec<Vec<u8>> = []
+    let (hs, vs) = (1u64, 1u64)
+    for p in j.parts { planes.push(samples(p, j.quant[p.quant], cos)); hs = std.num.max(hs, p.h); vs = std.num.max(vs, p.v) }
+    let out: Vec<u8> = []
+    out.reserve(j.w * j.h * 4)
+    let gray = j.parts.len() == 1
+    for y in 0..j.h { for x in 0..j.w {
+        let a = planes[0][(y * j.parts[0].v / vs) * j.parts[0].wide * 8 + x * j.parts[0].h / hs]
+        if gray { out.push(a); out.push(a); out.push(a) } else {
+            let l = a.to_f32()
+            let b = planes[1][(y * j.parts[1].v / vs) * j.parts[1].wide * 8 + x * j.parts[1].h / hs].to_f32() - 128.0f32
+            let r = planes[2][(y * j.parts[2].v / vs) * j.parts[2].wide * 8 + x * j.parts[2].h / hs].to_f32() - 128.0f32
+            out.push(tone(l + 1.402f32 * r))
+            out.push(tone(l - 0.344136f32 * b - 0.714136f32 * r))
+            out.push(tone(l + 1.772f32 * b))
+        }
+        out.push(255u8)
+    } }
+    Picture { w: j.w, h: j.h, rgba: out }
+}
+
+/// `p` cut to a square and averaged down to `side` across, if it's larger.
+pub fn square(p: Picture, side: u64) -> Picture {
+    let edge = std.num.min(p.w, p.h)
+    let n = std.num.min(side, edge)
+    let (left, top) = ((p.w - edge) / 2, (p.h - edge) / 2)
+    let out: Vec<u8> = []
+    out.reserve(n * n * 4)
+    for y in 0..n { for x in 0..n {
+        let (x0, x1, y0, y1) = (x * edge / n, std.num.max((x + 1) * edge / n, x * edge / n + 1), y * edge / n, std.num.max((y + 1) * edge / n, y * edge / n + 1))
+        let sum: [u64; 3] = [0u64; 3]
+        for sy in y0..y1 { for sx in x0..x1 { for c in 0..3u64 { sum[c] += p.rgba[((top + sy) * p.w + left + sx) * 4 + c].to_u64() } } }
+        let count = (x1 - x0) * (y1 - y0)
+        for c in 0..3u64 { out.push((sum[c] / count).to_u8()) }
+        out.push(255u8)
+    } }
+    Picture { w: n, h: n, rgba: out }
+}
