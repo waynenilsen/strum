@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Strum
+Comment=Play music from Spotify
+Exec=strum
+Icon=strum
+Categories=AudioVideo;Audio;Player;
+Keywords=music;spotify;
