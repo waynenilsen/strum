@@ -802,7 +802,7 @@ priv fn heed_part(mut s: State, p: Part, mut cmds: ui.Cmds<Msg>) {
         s.talk.rules = series_like(s, q.of, "", "", q.book).rules
         if q.book && s.talk.chapters.is_empty() && !q.of.is_empty() { pen(mut s, .Chapters(q.of.clone())) }
         // Just opened: this is where it was left, to the second.
-        if !s.playing && !s.starting && !s.loaded && q.at > 0 && !s.talk.ended { s.base_ms = q.at; s.at_ns = s.now_ns; s.talk.last_ms = q.at; s.talk.paused = q.heard }
+        if !s.playing && !s.starting && !s.loaded && !s.freed && q.at > 0 && !s.talk.ended { s.base_ms = q.at; s.at_ns = s.now_ns; s.talk.last_ms = q.at; s.talk.paused = q.heard }
         if s.song is .Some(g) { if g.uri == q.uri && (g.ms == 0 || g.art.is_empty() || g.artist.is_empty()) { s.song = .Some(song_for(q)); seek_one(mut s, q.art, LARGE) } }
         s.talk.now = .Some(q)
     } }

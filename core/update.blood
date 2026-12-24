@@ -83,11 +83,20 @@ fn give_way(mut s: State) {
 fn start_over(mut s: State, mut cmds: ui.Cmds<Msg>) { if s.song is .Some(_) {
     // Within its list Spotify knows everything that follows, not just what's sent along, and can move it to
     // another speaker.
-    let within = !s.context.is_empty() && s.picked == 0
+    let within = !s.context.is_empty() && s.picked == 0 && belongs(s)
     if within && s.shuffle && s.here { tell_deck(mut s, deck_switch("set_shuffle", true)) }
     let call = if within { strum.wire.play_in(s.context, s.lead(), s.base_ms) } else { whole(s) }
     start(mut s, call, mut cmds)
 } }
+/// Whether the song can be in the album or playlist that's on. One that was added by hand, or that Spotify
+/// went on with after the end, isn't, and can't be started from there. Of a long list not all is known.
+fn belongs(s: State) -> bool {
+    let uri = s.lead()
+    for x in s.list { if x.uri == uri { return true } }
+    s.list.is_empty() || s.list.len() >= PART
+}
+/// As much of a list as is fetched, or kept, at once: with fewer songs than this it's all there.
+const PART: u64 = 50
 /// The songs before this one that are sent along even when there are plenty to follow.
 const BACK: u64 = 10
 /// Everything there is of a list, to go on where it stands: some songs to go back to, this one, and what follows.

@@ -258,6 +258,28 @@ test "a shuffled playlist goes on within the playlist, and so does its queue" {
     assert asked(s).contains(r#"{"uris":["t9"]"#)
 }
 
+test "a song added by hand goes on by itself, since the playlist doesn't have it" {
+    let s = five()
+    s.context = "spotify:playlist:p"
+    s.list = [song(1), song(2), song(3)]
+    s.song = .Some(song(9))
+    s.queue = [song(2), song(3)]
+    for mixed in [true, false] {
+        s.shuffle = mixed
+        s.loaded = false
+        s.playing = false
+        s.asks = []
+        tap(mut s, .Toggle)
+        assert asked(s).contains(r#"{"uris":["t9","t2","t3"]"#)
+    }
+    // Of a long playlist only the start is known, so a song further on is taken to be in it.
+    for i in 20..70u64 { s.list.push(song(i)) }
+    s.playing = false
+    s.asks = []
+    tap(mut s, .Toggle)
+    assert asked(s).contains(r#"{"context_uri":"spotify:playlist:p","offset":{"uri":"t9"}"#)
+}
+
 test "a list Spotify won't transfer is put on where it's wanted instead" {
     let s = playing(1)
     says(mut s, snap_in("spotify:webapi:0OKY", "t1", "playing", 3000))

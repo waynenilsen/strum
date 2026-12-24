@@ -398,3 +398,21 @@ test "asked to sign in once more, saying no changes nothing" {
     t.hear(.Failed("No."), mut c)
     assert t.gate is .Start
 }
+
+test "news of an older place doesn't move an episode that was let go of" {
+    for freed in [true, false] {
+        let s = listener()
+        begun(mut s, an_episode(1))
+        s.here = true
+        s.playing = false
+        s.starting = false
+        s.loaded = false
+        s.freed = freed
+        s.base_ms = 700_000
+        let old = an_episode(1)
+        old.at = 600_000
+        let c = ui.Cmds.new<Msg>()
+        heed_part(mut s, old, mut c)
+        assert s.position() == (if freed { 700_000 } else { 600_000 })
+    }
+}
