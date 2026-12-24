@@ -1,0 +1,141 @@
+/// The player another of the user's devices would have: what it plays and how far in it is.
+namespace strum.sim
+
+@derive(std.Json) pub struct PlayBody {
+    pub context_uri: Option<str>, pub uris: Option<Vec<str>>, pub offset: Option<PlayFrom>, pub position_ms: Option<u64>
+}
+@derive(std.Json) pub struct PlayFrom { pub uri: Option<str>, pub position: Option<u64> }
+@derive(std.Json) pub struct MoveBody { pub device_ids: Vec<str>, pub play: Option<bool> }
+
+/// `spotify:track:x` to `x`.
+pub fn tail_id(uri: str) -> str { let p = uri.split(":"); if p.len() == 3 { p[2].clone() } else { uri.clone() } }
+
+/// The track ids a context plays, in order.
+pub fn Sim.context_tracks(s: Sim, uri: str) -> Vec<str> {
+    let id = tail_id(uri)
+    if uri.contains(":album:") { if s.db.albums.get(id) is .Some(a) { return a.tracks } }
+    if uri.contains(":playlist:") { if s.db.playlists.get(id) is .Some(p) { return p.tracks } }
+    []
+}
+
+priv fn length(s: Sim, p: Player) -> u64 {
+    if p.at >= p.list.len() { return 0 }
+    if s.db.tracks.get(p.list[p.at]) is .Some(t) { t.ms } else { 0 }
+}
+/// Moves on past any tracks that finished since the last look.
+pub fn Sim.settle(mut s: Sim, user: str) -> Player {
+    let .Some(p) = s.db.players.get(user) else { return Player {} }
+    if !p.playing { return p }
+    p.ms += s.now - std.num.min(p.since, s.now)
+    p.since = s.now
+    let moved = false
+    for _ in 0..500 {
+        let long = length(s, p)
+        if long == 0 || p.ms < long { break }
+        p.ms -= long
+        moved = true
+        if p.repeat == "track" { continue }
+        if !step(mut p) { p.playing = false; p.ms = 0; break }
+    }
+    if moved { s.keep(user, p) }
+    p
+}
+priv fn step(mut p: Player) -> bool {
+    if p.queue.len() > 0 {
+        let next = p.queue[0].clone()
+        let _ = p.queue.remove(0) ?? ""
+        let at = std.num.min(p.at + 1, p.list.len())
+        let _ = try { p.list.insert(at, next)? } catch { _ => {} }
+        p.at = at
+        return true
+    }
+    if p.at + 1 < p.list.len() { p.at += 1; return true }
+    if p.repeat == "context" { p.at = 0; return true }
+    false
+}
+pub fn Sim.keep(mut s: Sim, user: str, p: Player) { s.db.put("player", user, std.json.encode(p)) }
+
+priv fn player_error(status: u64, about: str, reason: str) -> Res {
+    let j = J.new()
+    j.obj(); j.key("error"); j.obj()
+    j.n("status", status); j.s("message", "Player command failed: ${about}"); j.s("reason", reason)
+    j.end(); j.end()
+    json(status, j.text())
+}
+
+/// Every `/me/player/...` command.
+pub fn Sim.command(mut s: Sim, user: str, q: Req) -> Res {
+    let premium = if s.db.users.get(user) is .Some(u) { u.premium } else { false }
+    if !premium { return player_error(403, "Premium required", "PREMIUM_REQUIRED") }
+    let p = s.settle(user)
+    if q.path == "/v1/me/player" {
+        let .Some(b) = decode_or<MoveBody>(q.text()) else { return problem(400, "Malformed json") }
+        if b.device_ids.len() != 1 { return problem(400, "Only one device can be specified") }
+        if !s.owns(user, b.device_ids[0]) { return player_error(404, "Device not found", "NO_ACTIVE_DEVICE") }
+        p.device = b.device_ids[0].clone()
+        if (b.play ?? false) && p.list.len() > 0 { p.playing = true }
+        p.since = s.now
+        s.keep(user, p)
+        return nothing(204)
+    }
+    let want = q.arg("device_id")
+    if !want.is_empty() {
+        if !s.owns(user, want) { return player_error(404, "Device not found", "NO_ACTIVE_DEVICE") }
+        p.device = want
+    }
+    if p.device.is_empty() { return player_error(404, "No active device found", "NO_ACTIVE_DEVICE") }
+    p.since = s.now
+    match (q.method, q.path) {
+        ("PUT", "/v1/me/player/play") => {
+            if q.body.len() > 0 {
+                let .Some(b) = decode_or<PlayBody>(q.text()) else { return problem(400, "Malformed json") }
+                if b.context_uri is .Some(c) { p.context = c; p.list = s.context_tracks(p.context) }
+                else if b.uris is .Some(us) {
+                    p.context = ""
+                    p.list = []
+                    for u in us { p.list.push(tail_id(u)) }
+                }
+                if p.list.len() == 0 { return problem(400, "Can't have offset for context type: UNKNOWN") }
+                p.at = 0
+                if b.offset is .Some(o) {
+                    if o.position is .Some(n) { p.at = std.num.min(n, p.list.len() - 1) }
+                    if o.uri is .Some(u) { for i in 0..p.list.len() { if p.list[i] == tail_id(u) { p.at = i; break } } }
+                }
+                p.ms = b.position_ms ?? 0
+            } else if p.list.len() == 0 { return player_error(403, "Restriction violated", "UNKNOWN") }
+            p.playing = true
+        },
+        ("PUT", "/v1/me/player/pause") => {
+            if !p.playing { return player_error(403, "Restriction violated", "UNKNOWN") }
+            p.playing = false
+        },
+        ("POST", "/v1/me/player/next") => { if !step(mut p) { p.at = 0; p.playing = false }; p.ms = 0 },
+        ("POST", "/v1/me/player/previous") => { if p.at > 0 { p.at -= 1 }; p.ms = 0 },
+        ("PUT", "/v1/me/player/seek") => p.ms = std.num.min(std.num.parse_u64(q.arg("position_ms")) ?? 0, length(s, p)),
+        ("PUT", "/v1/me/player/shuffle") => p.shuffle = q.arg("state") == "true",
+        ("PUT", "/v1/me/player/repeat") => {
+            let r = q.arg("state")
+            if r != "off" && r != "track" && r != "context" { return problem(400, "Invalid repeat state") }
+            p.repeat = r
+        },
+        ("PUT", "/v1/me/player/volume") => {
+            let v = std.num.parse_u64(q.arg("volume_percent")) ?? 101
+            if v > 100 { return problem(400, "Invalid volume percent") }
+            if s.db.devices.get(p.device) is .Some(d) { d.volume = v; s.db.put("device", p.device, std.json.encode(d)) }
+        },
+        ("POST", "/v1/me/player/queue") => {
+            let id = tail_id(q.arg("uri"))
+            if s.db.tracks.get(id) is .None { return problem(400, "Invalid track uri: ${q.arg("uri")}") }
+            p.queue.push(id)
+        },
+        _ => return problem(405, "Method not allowed"),
+    }
+    s.keep(user, p)
+    nothing(204)
+}
+priv fn Sim.owns(s: Sim, user: str, device: str) -> bool {
+    if s.db.devices.get(device) is .Some(d) { d.user == user } else { false }
+}
+pub fn decode_or<T: std.Json>(text: str) -> Option<T> {
+    try { .Some(std.json.decode<T>(text)?) } catch { _ => .None }
+}

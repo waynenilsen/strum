@@ -1,0 +1,153 @@
+/// accounts.spotify.com: the consent page, authorization codes with PKCE, and tokens.
+namespace strum.sim
+
+/// The scopes Spotify knows; asking for another is an error.
+const KNOWN: str = " user-read-private user-read-email playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-top-read user-read-recently-played user-read-playback-state user-modify-playback-state user-read-currently-playing user-follow-read user-follow-modify user-read-playback-position streaming app-remote-control ugc-image-upload "
+pub const HOUR: u64 = 3600000
+
+pub struct Sim {
+    pub db: Db
+    pub now: u64
+    pub seed: Vec<u8>
+    pub count: u64 = 0
+    /// Where this server is reached, for the addresses in its answers.
+    pub base: str
+    pub ap: str
+    /// How long access tokens last.
+    pub life: u64 = 3600
+    /// Every audio file as it is served, encrypted, by file id.
+    pub files: std.Map<str, Vec<u8>> = std.Map.new<str, Vec<u8>>()
+    pub covers: std.Map<str, Vec<u8>> = std.Map.new<str, Vec<u8>>()
+}
+
+/// An unguessable string, drawn from the seed given at startup.
+pub fn Sim.secret(mut s: Sim, prefix: str) -> str {
+    s.count += 1
+    let a = std.crypto.sha256("${hex(s.seed)} ${s.count} ${s.now} a")
+    let b = std.crypto.sha256("${hex(s.seed)} ${s.count} ${s.now} b")
+    "${prefix}${std.enc.base64_str(a, .UrlNoPad)}${std.enc.base64_str(b, .UrlNoPad)}"
+}
+
+priv fn oauth_error(code: str, about: str) -> Res {
+    let j = J.new()
+    j.obj()
+    j.s("error", code)
+    j.s("error_description", about)
+    j.end()
+    json(400, j.text())
+}
+priv fn escape(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;") }
+
+/// Loopback redirects may add any port to one registered without; everything else matches exactly.
+priv fn redirect_ok(app: App, uri: str) -> bool {
+    if app.redirects.contains(uri) { return true }
+    let rest = uri.split("/")
+    if rest.len() < 4 || rest[0] != "http:" { return false }
+    let host = rest[2].split(":")[0]
+    if host != "127.0.0.1" && host != "[" { return false }
+    app.redirects.contains(uri.replace(rest[2], host))
+}
+
+pub fn Sim.accounts(mut s: Sim, q: Req) -> Res {
+    match (q.method, q.path) {
+        ("GET", "/authorize") => s.consent(q.query, ""),
+        ("POST", "/login") => s.decide(q.text()),
+        ("POST", "/api/token") => s.token(q),
+        _ => nothing(404),
+    }
+}
+
+/// Checks an authorize request, or says what is wrong the way Spotify's page does.
+priv fn Sim.wrong(s: Sim, query: str) -> Option<Res> {
+    let .Some(app) = s.db.apps.get(form(query, "client_id")) else { return .Some(html(400, "INVALID_CLIENT: Invalid client")) }
+    let uri = form(query, "redirect_uri")
+    if uri.starts_with("http://localhost") { return .Some(html(400, "INVALID_CLIENT: Insecure redirect URI")) }
+    if !redirect_ok(app, uri) { return .Some(html(400, "INVALID_CLIENT: Invalid redirect URI")) }
+    if form(query, "response_type") != "code" { return .Some(html(400, "response_type must be code")) }
+    for scope in form(query, "scope").split(" ") {
+        if !scope.is_empty() && !KNOWN.contains(" ${scope} ") { return .Some(html(400, "INVALID_SCOPE: Invalid scope")) }
+    }
+    let how = form(query, "code_challenge_method")
+    if how != "S256" { return .Some(html(400, "code_challenge_method must be S256")) }
+    if form(query, "code_challenge").len() != 43 { return .Some(html(400, "code_challenge must be 43 characters")) }
+    .None
+}
+
+priv fn Sim.consent(s: Sim, query: str, note: str) -> Res {
+    if s.wrong(query) is .Some(r) { return r }
+    let app = s.db.apps.get(form(query, "client_id"))
+    let name = if app is .Some(a) { a.name } else { "" }
+    let list = std.bytes.Bytes.new()
+    for scope in form(query, "scope").split(" ") { list.push_str("<li>${escape(scope)}</li>") }
+    html(200, "<!doctype html><meta name=viewport content=\"width=device-width\"><title>Log in - simulated Spotify</title><style>body{font:16px system-ui;max-width:26rem;margin:3rem auto;padding:0 1rem;background:#121212;color:#fff}input,button{display:block;width:100%;box-sizing:border-box;margin:.5rem 0;padding:.8rem;font:inherit;border-radius:.4rem;border:1px solid #777;background:#1f1f1f;color:#fff}.go{background:#fff;color:#000}</style><h1>Simulated Spotify</h1><p>This is a test server, not Spotify.</p><p id=note>${escape(note)}</p><form method=post action=\"${s.base}/accounts.spotify.com/login\"><input type=hidden name=q value=\"${escape(query)}\"><input name=user placeholder=Username autofocus><input name=password type=password placeholder=Password><p>${escape(name)} wants to:</p><ul>${list.to_str() ?? ""}</ul><button class=go name=do value=agree>Agree</button><button name=do value=cancel>Cancel</button></form>")
+}
+
+priv fn Sim.decide(mut s: Sim, body: str) -> Res {
+    let query = form(body, "q")
+    if s.wrong(query) is .Some(r) { return r }
+    let back = form(query, "redirect_uri")
+    let state = form(query, "state")
+    let tail = if state.is_empty() { "" } else { "&state=${strum.play.enc(state)}" }
+    let join = if back.contains("?") { "&" } else { "?" }
+    if form(body, "do") != "agree" { return go("${back}${join}error=access_denied${tail}") }
+    let user = form(body, "user")
+    let right = if s.db.users.get(user) is .Some(u) { u.password == form(body, "password") } else { false }
+    if !right { return s.consent(query, "Incorrect username or password.") }
+    let code = s.secret("AQ")
+    let c = Code {
+        app: form(query, "client_id"), user, scopes: form(query, "scope"), redirect: back.clone()
+        challenge: form(query, "code_challenge"), expires: s.now + 10 * 60000
+    }
+    s.db.put("code", code, std.json.encode(c))
+    go("${back}${join}code=${code}${tail}")
+}
+
+pub fn Sim.issue(mut s: Sim, g: Grant, refresh: str) -> Res {
+    let access = s.secret("BQ")
+    s.db.put("access", access, std.json.encode(Grant { app: g.app.clone(), user: g.user.clone(), scopes: g.scopes.clone(), expires: s.now + s.life * 1000 }))
+    let j = J.new()
+    j.obj()
+    j.s("access_token", access)
+    j.s("token_type", "Bearer")
+    j.n("expires_in", s.life)
+    j.s("refresh_token", refresh)
+    j.s("scope", g.scopes)
+    j.end()
+    json(200, j.text())
+}
+
+priv fn Sim.token(mut s: Sim, q: Req) -> Res {
+    if s.db.trips("token-error") { return json(503, "{\"error\":\"server_error\",\"error_description\":\"Service unavailable\"}") }
+    if !q.header("content-type").starts_with("application/x-www-form-urlencoded") { return oauth_error("unsupported_grant_type", "grant_type parameter is missing") }
+    let b = q.text()
+    let app = form(b, "client_id")
+    let kind = form(b, "grant_type")
+    if kind != "authorization_code" && kind != "refresh_token" {
+        return oauth_error("unsupported_grant_type", "grant_type must be client_credentials, authorization_code or refresh_token")
+    }
+    if s.db.apps.get(app) is .None { return oauth_error("invalid_client", "Invalid client") }
+    if kind == "authorization_code" {
+        let code = form(b, "code")
+        let .Some(c) = s.db.codes.get(code) else { return oauth_error("invalid_grant", "Invalid authorization code") }
+        // A code works once, whatever happens next.
+        s.db.put("code", code, "-")
+        if c.expires < s.now { return oauth_error("invalid_grant", "Authorization code expired") }
+        if c.app != app { return oauth_error("invalid_grant", "Invalid authorization code") }
+        if c.redirect != form(b, "redirect_uri") { return oauth_error("invalid_grant", "Invalid redirect URI") }
+        let verifier = form(b, "code_verifier")
+        if verifier.len() < 43 || verifier.len() > 128 { return oauth_error("invalid_request", "code_verifier must be 43 to 128 characters") }
+        if std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad) != c.challenge { return oauth_error("invalid_grant", "code_verifier was incorrect") }
+        let g = Grant { app, user: c.user, scopes: c.scopes, expires: 0 }
+        let refresh = s.secret("AQ")
+        s.db.put("refresh", refresh, std.json.encode(g))
+        return s.issue(g, refresh)
+    }
+    let old = form(b, "refresh_token")
+    let .Some(g) = s.db.refreshes.get(old) else { return oauth_error("invalid_grant", "Refresh token revoked") }
+    if g.app != app { return oauth_error("invalid_grant", "Invalid refresh token") }
+    // With PKCE every refresh token works once and is replaced.
+    let refresh = s.secret("AQ")
+    s.db.put("refresh", old, "-")
+    s.db.put("refresh", refresh, std.json.encode(g))
+    s.issue(g, refresh)
+}

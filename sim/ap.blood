@@ -1,0 +1,215 @@
+/// The access point: one encrypted connection per player, for sign-in and track keys.
+namespace strum.sim
+
+@derive(Copy, Eq) priv enum Stage { Hello, Proof, Open, Over }
+
+pub struct Ap {
+    priv stage: Stage = .Hello
+    priv inbox: Vec<u8> = []
+    pub out: Vec<u8> = []
+    /// Everything said in the clear, which the keys are derived from.
+    priv said: Vec<u8> = []
+    priv proof: Vec<u8> = []
+    priv seal: strum.play.Shannon
+    priv open: strum.play.Shannon
+    priv sent: u32 = 0u32
+    priv got: u32 = 0u32
+    priv head: Option<(u8, u64)> = .None
+    pub user: str = ""
+    priv pinged: u64 = 0
+}
+pub fn Ap.new() -> Ap { Ap { seal: strum.play.Shannon.new([0u8]), open: strum.play.Shannon.new([0u8]) } }
+/// Nothing more will be said; hang up once `out` is sent.
+pub fn Ap.over(a: Ap) -> bool { a.stage == .Over }
+
+priv fn Ap.say(mut a: Ap, cmd: u8, body: [u8]) {
+    let p: Vec<u8> = [cmd, ((body.len >> 8) & 255).to_u8(), (body.len & 255).to_u8()]
+    p.push_bytes(body)
+    let n = p.len()
+    a.seal.nonce(a.sent)
+    a.sent += 1u32
+    a.seal.seal(mut p[0..n])
+    a.out.push_bytes(p)
+    a.out.push_bytes(a.seal.mac())
+}
+
+/// Signs `data` (PKCS #1 v1.5, SHA-1) with the simulator's key.
+priv fn sign(data: [u8]) -> Vec<u8> {
+    let info: [u8; 15] = [0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14]
+    let em: Vec<u8> = [0u8, 1u8]
+    for _ in 0..218u64 { em.push(255u8) }
+    em.push(0u8)
+    em.push_bytes(info)
+    em.push_bytes(std.crypto.sha1(data))
+    strum.play.modpow(em, SIM_PRIVATE, strum.play.SIM_KEY)
+}
+
+priv fn Ap.hello(mut a: Ap, mut s: Sim, packet: Vec<u8>) fails { strum.play.BadMessage } {
+    let hello = packet[6..packet.len()]
+    let theirs = strum.play.dig(hello, [50, 10, 10])?
+    // Only the Shannon suite is spoken, and a client has to say who it is.
+    let suite = strum.play.get_num(hello, 30)?
+    if theirs.len == 0 || suite != .Some(0) || strum.play.get(hello, 60)?.len != 16 || strum.play.get(hello, 10)?.len == 0 { a.stage = .Over; return }
+    let secret: Vec<u8> = []
+    secret.push_bytes(std.crypto.sha512(s.secret("dh"))[0..64])
+    secret.push_bytes(std.crypto.sha256(s.secret("dh"))[0..31])
+    let ours = strum.play.modpow([2u8], secret, strum.play.DH_PRIME)
+    let shared = strum.play.modpow(theirs, secret, strum.play.DH_PRIME)
+    let nonce = std.crypto.sha256(s.secret("nonce"))
+    let gs = strum.play.Msg.new()
+    gs.data(10, ours)
+    gs.num(20, 0)
+    gs.data(30, sign(ours))
+    let dh = strum.play.Msg.new()
+    dh.sub(10, gs)
+    let c = strum.play.Msg.new()
+    c.sub(10, dh)
+    c.sub(20, strum.play.Msg.new())
+    c.sub(30, strum.play.Msg.new())
+    c.sub(40, strum.play.Msg.new())
+    c.data(50, nonce[0..16])
+    let m = strum.play.Msg.new()
+    m.sub(10, c)
+    let body = m.done()
+    let reply: Vec<u8> = []
+    reply.push_bytes(strum.play.be32((body.len() + 4).to_u32()))
+    reply.push_bytes(body)
+    a.said.push_bytes(packet)
+    a.said.push_bytes(reply)
+    a.out.push_bytes(reply)
+    let k = strum.play.session_keys(shared, a.said)
+    a.proof = k.proof
+    // Each side seals with the other's opening key.
+    a.seal = strum.play.Shannon.new(k.open)
+    a.open = strum.play.Shannon.new(k.seal)
+    a.stage = .Proof
+}
+
+priv fn Ap.refuse(mut a: Ap, code: u64) {
+    let m = strum.play.Msg.new()
+    m.num(10, code)
+    a.say(0xadu8, m.done())
+    a.stage = .Over
+}
+
+priv fn Ap.login(mut a: Ap, mut s: Sim, body: [u8]) fails { strum.play.BadMessage } {
+    let who = strum.play.get(body, 10)?
+    let kind = strum.play.get_num(who, 20)? ?? 99
+    let secret = std.text.from_utf8_lossy(strum.play.get(who, 30)?)
+    if strum.play.dig(body, [50, 100])?.len == 0 { a.refuse(0); return }
+    if s.db.trips("ap-refused") { a.refuse(12); return }
+    let user = ""
+    if kind == 3 {
+        if s.db.accesses.get(secret) is .Some(g) {
+            if g.expires > s.now && (" ${g.scopes} ".contains(" streaming ") || g.app == "login5") { user = g.user }
+        }
+    } else if kind == 1 {
+        if s.db.credentials.get(secret) is .Some(g) { if g.user == std.text.from_utf8_lossy(strum.play.get(who, 10)?) { user = g.user } }
+    }
+    let .Some(u) = s.db.users.get(user) else { a.refuse(12); return }
+    a.user = user.clone()
+    let reuse = s.secret("cred")
+    s.db.put("credential", reuse, std.json.encode(Grant { app: "ap", user: user.clone(), scopes: "", expires: 0 }))
+    let m = strum.play.Msg.new()
+    m.text(10, user)
+    m.num(20, 0)
+    m.num(25, 0)
+    m.num(30, 1)
+    m.text(40, reuse)
+    a.say(0xacu8, m.done())
+    a.stage = .Open
+    let kindly = if u.premium { "premium" } else { "free" }
+    a.say(0x1bu8, u.country)
+    a.say(0x50u8, "<products><product><type>${kindly}</type><catalogue>${kindly}</catalogue><player-license>${kindly}</player-license><streaming>1</streaming><country>${u.country}</country></product></products>")
+    a.ping(s.now)
+}
+priv fn Ap.ping(mut a: Ap, now: u64) {
+    a.pinged = now
+    a.say(4u8, strum.play.be32((now / 1000).to_u32()))
+}
+/// Keeps the connection alive, as Spotify does every two minutes.
+pub fn Ap.tick(mut a: Ap, now: u64) { if a.stage == .Open && now - a.pinged >= 120000 { a.ping(now) } }
+
+priv fn Ap.key(mut a: Ap, mut s: Sim, body: [u8]) {
+    if body.len != 42 { a.stage = .Over; return }
+    let file = hex(body[0..20])
+    let track = base62(body[20..36])
+    let ok = false
+    if s.db.users.get(a.user) is .Some(u) { if u.premium { if s.db.tracks.get(track) is .Some(t) {
+        if !t.locked { if s.db.audio.get(t.audio) is .Some(f) { for x in f.files { if x.id == file { ok = true } } } }
+    } } }
+    let r: Vec<u8> = []
+    r.push_bytes(body[36..40])
+    if !ok || s.db.trips("key-refused") {
+        r.push(0u8)
+        r.push(2u8)
+        a.say(0x0eu8, r)
+        return
+    }
+    r.push_bytes(file_key(file))
+    a.say(0x0du8, r)
+}
+
+/// Takes what arrived and puts any answers in `out`.
+pub fn Ap.feed(mut a: Ap, mut s: Sim, bytes: [u8]) {
+    a.inbox.push_bytes(bytes)
+    try { while a.turn(mut s)? {} } catch { strum.play.BadMessage { .. } => a.stage = .Over }
+}
+priv fn Ap.pull(mut a: Ap, n: u64) -> Vec<u8> {
+    let front: Vec<u8> = []
+    front.push_bytes(a.inbox[0..n])
+    let rest: Vec<u8> = []
+    rest.push_bytes(a.inbox[n..a.inbox.len()])
+    a.inbox = rest
+    front
+}
+priv fn Ap.turn(mut a: Ap, mut s: Sim) -> bool fails { strum.play.BadMessage } {
+    let have = a.inbox.len()
+    match a.stage {
+        .Over => false,
+        .Hello => {
+            if have < 6 { return false }
+            let size = strum.play.read_be32(a.inbox, 2).to_u64()
+            if a.inbox[0] != 0u8 || a.inbox[1] != 4u8 || size < 6 || size > 65536 { a.stage = .Over; return false }
+            if have < size { return false }
+            let p = a.pull(size)
+            a.hello(mut s, p)?
+            true
+        },
+        .Proof => {
+            if have < 4 { return false }
+            let size = strum.play.read_be32(a.inbox, 0).to_u64()
+            if size < 4 || size > 65536 { a.stage = .Over; return false }
+            if have < size { return false }
+            let p = a.pull(size)
+            let proof = strum.play.dig(p[4..p.len()], [10, 10, 10])?
+            if hex(proof) != hex(a.proof) { a.stage = .Over; return false }
+            a.stage = .Open
+            true
+        },
+        .Open => {
+            if a.head is .None {
+                if have < 3 { return false }
+                let h = a.pull(3)
+                a.open.nonce(a.got)
+                a.got += 1u32
+                a.open.open(mut h[0..3])
+                a.head = .Some((h[0], h[1].to_u64() * 256 + h[2].to_u64()))
+                return true
+            }
+            let .Some((cmd, size)) = a.head else { return false }
+            if have < size + 4 { return false }
+            let p = a.pull(size + 4)
+            a.open.open(mut p[0..size])
+            let mac = a.open.mac()
+            if hex(mac) != hex(p[size..size + 4]) { a.stage = .Over; return false }
+            a.head = .None
+            let body = p[0..size]
+            if cmd == 0xabu8 { a.login(mut s, body)? }
+            else if a.user.is_empty() { a.stage = .Over }
+            else if cmd == 0x0cu8 { a.key(mut s, body) }
+            else if cmd == 0x49u8 { a.say(0x4au8, [0u8, 0u8, 0u8, 0u8]) }
+            true
+        },
+    }
+}

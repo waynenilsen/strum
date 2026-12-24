@@ -1,0 +1,43 @@
+/// Spotify's identifiers: 16 bytes, written as 22 base-62 characters.
+namespace strum.sim
+
+const DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+pub fn base62(id: [u8]) -> str {
+    let left: Vec<u64> = []
+    for i in 0..id.len { left.push(id[i].to_u64()) }
+    let out: Vec<u8> = []
+    for _ in 0..22 {
+        let rest = 0u64
+        for i in 0..left.len() {
+            let v = rest * 256 + left[i]
+            left[i] = v / 62
+            rest = v % 62
+        }
+        out.push(DIGITS.byte(rest))
+    }
+    let text = std.bytes.Bytes.new()
+    for i in 0..22 { text.push_byte(out[21 - i]) }
+    text.to_str() ?? ""
+}
+/// A made-up but steady id for a name.
+pub fn id_for(name: str) -> str { base62(std.crypto.sha1(name)[0..16]) }
+
+pub fn hex(b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let d = "0123456789abcdef"
+    for i in 0..b.len { out.push_byte(d.byte((b[i] >> 4).to_u64())); out.push_byte(d.byte((b[i] & 15u8).to_u64())) }
+    out.to_str() ?? ""
+}
+pub fn unhex(s: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let _ = try { out.push_hex_decoded(s)? } catch { _ => 0u64 }
+    out.into_vec()
+}
+/// The key a file is encrypted with.
+pub fn file_key(file: str) -> [u8; 16] {
+    let h = std.crypto.sha1("strum sim track key ${file}")
+    let k: [u8; 16] = [0u8; 16]
+    for i in 0..16 { k[i] = h[i] }
+    k
+}

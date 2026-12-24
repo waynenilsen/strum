@@ -1,0 +1,286 @@
+/// api.spotify.com, in the shapes left after the February 2026 changes for development-mode apps.
+namespace strum.sim
+
+pub fn problem(status: u64, about: str) -> Res {
+    let j = J.new()
+    j.obj(); j.key("error"); j.obj(); j.n("status", status); j.s("message", about); j.end(); j.end()
+    json(status, j.text())
+}
+
+/// Who is asking, if their token is good and allows `scope`.
+priv fn Sim.caller(mut s: Sim, q: Req, scope: str) -> std.Result<str, Res> {
+    let auth = q.header("authorization")
+    if auth.is_empty() { return .Err(problem(401, "No token provided")) }
+    if !auth.starts_with("Bearer ") { return .Err(problem(400, "Only valid bearer authentication supported")) }
+    let .Some(g) = s.db.accesses.get(auth[7..auth.len()]) else { return .Err(problem(401, "Invalid access token")) }
+    if g.expires <= s.now { return .Err(problem(401, "The access token expired")) }
+    if s.db.apps.get(g.app) is .Some(a) {
+        if !a.users.contains(g.user) { return .Err(json(403, "User not registered in the Developer Dashboard")) }
+    }
+    if !scope.is_empty() && !" ${g.scopes} ".contains(" ${scope} ") { return .Err(problem(403, "Insufficient client scope")) }
+    .Ok(g.user)
+}
+
+priv fn need(method: str, path: str) -> str {
+    if path == "/v1/me/player" || path == "/v1/me/player/devices" || path == "/v1/me/player/queue" {
+        return if method == "GET" { "user-read-playback-state" } else { "user-modify-playback-state" }
+    }
+    if path == "/v1/me/player/recently-played" { return "user-read-recently-played" }
+    if path.starts_with("/v1/me/player") { return "user-modify-playback-state" }
+    if path.starts_with("/v1/me/top") { return "user-top-read" }
+    if path == "/v1/me/playlists" { return "playlist-read-private" }
+    if path == "/v1/me/library" { return "user-library-modify" }
+    if path == "/v1/me/tracks" || path == "/v1/me/albums" || path == "/v1/me/library/contains" { return "user-library-read" }
+    ""
+}
+
+priv fn Sim.link(mut j: J, kind: str, id: str) {
+    j.key("external_urls"); j.obj(); j.s("spotify", "https://open.spotify.com/${kind}/${id}"); j.end()
+    j.s("href", "https://api.spotify.com/v1/${kind}s/${id}")
+    j.s("id", id)
+    j.s("type", kind)
+    j.s("uri", "spotify:${kind}:${id}")
+}
+priv fn Sim.artists(s: Sim, mut j: J, ids: Vec<str>) {
+    j.key("artists"); j.arr()
+    for id in ids {
+        j.obj()
+        Sim.link(mut j, "artist", id)
+        j.s("name", if s.db.artists.get(id) is .Some(a) { a.name } else { "" })
+        j.end()
+    }
+    j.done()
+}
+priv fn Sim.images(s: Sim, mut j: J, id: str) {
+    j.key("images"); j.arr()
+    for side in [640u64, 300u64, 64u64] { j.obj(); j.s("url", "${s.base}/i.scdn.co/image/${side}-${id}"); j.n("height", side); j.n("width", side); j.end() }
+    j.done()
+}
+priv fn Sim.album(s: Sim, mut j: J, a: Album, whole: bool) {
+    j.obj()
+    j.s("album_type", if a.tracks.len() < 4 { "single" } else { "album" })
+    j.n("total_tracks", a.tracks.len())
+    Sim.link(mut j, "album", a.id)
+    s.images(mut j, a.id)
+    j.s("name", a.name)
+    j.s("release_date", a.date)
+    j.s("release_date_precision", "day")
+    s.artists(mut j, a.artists)
+    if whole { j.key("tracks"); s.page(mut j, a.tracks, 0, 50, "", .Bare) }
+    j.end()
+}
+priv fn Sim.track(s: Sim, mut j: J, id: str, album: bool) {
+    let .Some(t) = s.db.tracks.get(id) else { j.nil(); return }
+    j.obj()
+    if album { if s.db.albums.get(t.album) is .Some(a) { j.key("album"); s.album(mut j, a, false) } }
+    s.artists(mut j, t.artists)
+    j.n("disc_number", 1)
+    j.n("duration_ms", t.ms)
+    j.b("explicit", t.explicit)
+    Sim.link(mut j, "track", id)
+    j.b("is_local", false)
+    j.s("name", t.name)
+    j.n("track_number", t.number)
+    j.end()
+}
+priv fn Sim.playlist(s: Sim, mut j: J, p: Playlist) {
+    j.obj()
+    j.b("collaborative", false)
+    j.s("description", p.about)
+    Sim.link(mut j, "playlist", p.id)
+    s.images(mut j, p.id)
+    j.s("name", p.name)
+    j.key("owner"); j.obj()
+    j.s("display_name", if s.db.users.get(p.owner) is .Some(u) { u.name } else { p.owner })
+    j.s("id", p.owner)
+    j.s("type", "user")
+    j.end()
+    j.b("public", false)
+    j.key("items"); j.obj(); j.n("total", p.tracks.len()); j.end()
+    j.end()
+}
+
+@derive(Copy, Eq) priv enum Wrap { Bare, Full, Track, Item, Played, Album, SavedAlbum, Playlist }
+
+/// One page of Spotify's paging object.
+priv fn Sim.page(s: Sim, mut j: J, ids: Vec<str>, offset: u64, limit: u64, path: str, wrap: Wrap) {
+    let end = std.num.min(offset + limit, ids.len())
+    j.obj()
+    j.s("href", "https://api.spotify.com${path}?offset=${offset}&limit=${limit}")
+    j.key("items"); j.arr()
+    let i = std.num.min(offset, ids.len())
+    while i < end {
+        let id = ids[i]
+        match wrap {
+            .Bare => s.track(mut j, id, false),
+            .Full => s.track(mut j, id, true),
+            .Track => { j.obj(); j.s("added_at", "2026-11-02T09:30:00Z"); j.key("track"); s.track(mut j, id, true); j.end() },
+            .Item => { j.obj(); j.s("added_at", "2026-11-02T09:30:00Z"); j.b("is_local", false); j.key("item"); s.track(mut j, id, true); j.end() },
+            .Played => { j.obj(); j.key("track"); s.track(mut j, id, true); j.s("played_at", "2026-12-20T18:00:00Z"); j.key("context"); j.nil(); j.end() },
+            .Album => if s.db.albums.get(id) is .Some(a) { s.album(mut j, a, false) } else { j.nil() },
+            .SavedAlbum => { j.obj(); j.s("added_at", "2026-11-02T09:30:00Z"); j.key("album"); if s.db.albums.get(id) is .Some(a) { s.album(mut j, a, true) } else { j.nil() }; j.end() },
+            .Playlist => if s.db.playlists.get(id) is .Some(p) { s.playlist(mut j, p) } else { j.nil() },
+        }
+        i += 1
+    }
+    j.done()
+    j.n("limit", limit)
+    j.key("next")
+    if end < ids.len() { j.str("https://api.spotify.com${path}?offset=${end}&limit=${limit}") } else { j.nil() }
+    j.n("offset", offset)
+    j.key("previous")
+    if offset > 0 { j.str("https://api.spotify.com${path}?offset=${offset - std.num.min(offset, limit)}&limit=${limit}") } else { j.nil() }
+    j.n("total", ids.len())
+    j.end()
+}
+
+priv fn Sim.shelf(s: Sim, user: str) -> Shelf { s.db.shelves.get(user) ?? Shelf { songs: [], albums: [], recent: [] } }
+
+priv fn Sim.device(s: Sim, mut j: J, d: Device, active: bool) {
+    j.obj()
+    j.s("id", d.id); j.b("is_active", active); j.b("is_private_session", false); j.b("is_restricted", false)
+    j.s("name", d.name); j.b("supports_volume", true); j.s("type", d.kind); j.n("volume_percent", d.volume)
+    j.end()
+}
+
+priv fn hits(name: str, words: Vec<str>) -> bool {
+    let n = lower(name)
+    for w in words { if !w.is_empty() && !n.contains(w) { return false } }
+    true
+}
+
+pub fn Sim.api(mut s: Sim, q: Req) -> Res {
+    if s.db.trips("server-error") { return problem(500, "Internal server error") }
+    if s.db.trips("rate-limit") {
+        let r = problem(429, "API rate limit exceeded")
+        r.headers.push(("Retry-After", "2"))
+        return r
+    }
+    if s.db.trips("garbage") { return Res { kind: "text/html", body: bytes_of("<html><body>upstream connect error") } }
+    let user = match s.caller(q, need(q.method, q.path)) { .Ok { value } => value, .Err { error } => return error }
+    let j = J.new()
+    let limit = std.num.parse_u64(if q.arg("limit").is_empty() { "20" } else { q.arg("limit") }) ?? 0
+    let offset = std.num.parse_u64(if q.arg("offset").is_empty() { "0" } else { q.arg("offset") }) ?? 0
+    if limit == 0 || limit > 50 { return problem(400, "Invalid limit") }
+    let shelf = s.shelf(user)
+    if q.path == "/v1/me/library" {
+        for uri in q.arg("uris").split(",") {
+            let id = tail_id(uri)
+            let songs = uri.contains(":track:")
+            let list = if songs { shelf.songs.clone() } else { shelf.albums.clone() }
+            let next: Vec<str> = []
+            if q.method == "PUT" { next.push(id.clone()) }
+            for x in list { if x != id { next.push(x.clone()) } }
+            if songs { shelf.songs = next } else { shelf.albums = next }
+        }
+        if q.method != "PUT" && q.method != "DELETE" { return problem(405, "Method not allowed") }
+        s.db.put("shelf", user, std.json.encode(shelf))
+        return nothing(200)
+    }
+    if q.path.starts_with("/v1/me/player") && q.method != "GET" { return s.command(user, q) }
+    if q.method != "GET" { return problem(405, "Method not allowed") }
+    match q.path {
+        "/v1/me" => {
+            j.obj()
+            let .Some(u) = s.db.users.get(user) else { return problem(404, "User not found") }
+            j.s("display_name", u.name); j.s("id", u.id); j.s("type", "user"); j.s("uri", "spotify:user:${u.id}")
+            j.s("href", "https://api.spotify.com/v1/users/${u.id}"); j.key("images"); j.arr(); j.done()
+            j.end()
+        },
+        "/v1/me/tracks" => s.page(mut j, shelf.songs, offset, limit, q.path, .Track),
+        "/v1/me/albums" => s.page(mut j, shelf.albums, offset, limit, q.path, .SavedAlbum),
+        "/v1/me/top/tracks" => s.page(mut j, shelf.songs, offset, limit, q.path, .Full),
+        "/v1/me/player/recently-played" => s.page(mut j, shelf.recent, 0, limit, q.path, .Played),
+        "/v1/me/playlists" => {
+            let ids: Vec<str> = []
+            for p in s.db.playlists.all() { if p.owner == user { ids.push(p.id.clone()) } }
+            s.page(mut j, ids, offset, limit, q.path, .Playlist)
+        },
+        "/v1/me/library/contains" => {
+            j.arr()
+            for uri in q.arg("uris").split(",") { j.bool(shelf.songs.contains(tail_id(uri)) || shelf.albums.contains(tail_id(uri))) }
+            j.done()
+        },
+        "/v1/me/player/devices" => {
+            let on = s.settle(user).device
+            j.obj(); j.key("devices"); j.arr()
+            for d in s.db.devices.all() { if d.user == user { s.device(mut j, d, d.id == on) } }
+            j.done(); j.end()
+        },
+        "/v1/me/player/queue" => {
+            let p = s.settle(user)
+            j.obj()
+            j.key("currently_playing")
+            if p.at < p.list.len() { s.track(mut j, p.list[p.at], true) } else { j.nil() }
+            j.key("queue"); j.arr()
+            for id in p.queue { s.track(mut j, id, true) }
+            for i in p.at + 1..std.num.max(p.at + 1, std.num.min(p.list.len(), p.at + 20)) { s.track(mut j, p.list[i], true) }
+            j.done(); j.end()
+        },
+        "/v1/me/player" => {
+            let p = s.settle(user)
+            let .Some(d) = s.db.devices.get(p.device) else { return nothing(204) }
+            j.obj()
+            j.key("device"); s.device(mut j, d, true)
+            j.b("shuffle_state", p.shuffle); j.b("smart_shuffle", false); j.s("repeat_state", p.repeat)
+            j.n("timestamp", s.now)
+            j.key("context")
+            if p.context.is_empty() { j.nil() } else { j.obj(); j.s("uri", p.context); j.end() }
+            j.n("progress_ms", p.ms)
+            j.key("item")
+            if p.at < p.list.len() { s.track(mut j, p.list[p.at], true) } else { j.nil() }
+            j.s("currently_playing_type", "track"); j.b("is_playing", p.playing)
+            j.end()
+        },
+        "/v1/search" => {
+            if q.arg("q").is_empty() { return problem(400, "No search query") }
+            if limit > 10 { return problem(400, "Invalid limit") }
+            let words = lower(q.arg("q")).split(" ")
+            let kinds = q.arg("type").split(",")
+            j.obj()
+            for kind in kinds {
+                let ids: Vec<str> = []
+                match kind {
+                    "track" => {
+                        for t in s.db.tracks.all() {
+                            let who = ""
+                            for a in t.artists { if s.db.artists.get(a) is .Some(x) { who = "${who} ${x.name}" } }
+                            if hits("${t.name}${who}", words) { ids.push(t.id.clone()) }
+                        }
+                        j.key("tracks"); s.page(mut j, ids, offset, limit, q.path, .Full)
+                    },
+                    "album" => {
+                        for a in s.db.albums.all() { if hits(a.name, words) { ids.push(a.id.clone()) } }
+                        j.key("albums"); s.page(mut j, ids, offset, limit, q.path, .Album)
+                    },
+                    "playlist" => {
+                        for p in s.db.playlists.all() { if hits(p.name, words) { ids.push(p.id.clone()) } }
+                        j.key("playlists"); s.page(mut j, ids, offset, limit, q.path, .Playlist)
+                    },
+                    _ => return problem(400, "Bad search type field ${kind}"),
+                }
+            }
+            j.end()
+        },
+        _ => {
+            let parts = q.path.split("/")
+            if parts.len() < 4 { return problem(404, "Service not found") }
+            let id = parts[3]
+            let more = if parts.len() > 4 { parts[4].clone() } else { "" }
+            match (parts[2], more) {
+                ("albums", "") => { let .Some(a) = s.db.albums.get(id) else { return problem(404, "Resource not found") }; s.album(mut j, a, true) },
+                ("albums", "tracks") => { let .Some(a) = s.db.albums.get(id) else { return problem(404, "Resource not found") }; s.page(mut j, a.tracks, offset, limit, q.path, .Bare) },
+                ("tracks", "") => { if s.db.tracks.get(id) is .None { return problem(404, "Resource not found") }; s.track(mut j, id, true) },
+                ("playlists", "") => { let .Some(p) = s.db.playlists.get(id) else { return problem(404, "Resource not found") }; s.playlist(mut j, p) },
+                ("playlists", "items") => {
+                    let .Some(p) = s.db.playlists.get(id) else { return problem(404, "Resource not found") }
+                    // Development-mode apps only see inside the user's own playlists.
+                    if p.owner != user { return problem(403, "Forbidden") }
+                    s.page(mut j, p.tracks, offset, limit, q.path, .Item)
+                },
+                _ => return problem(404, "Service not found"),
+            }
+        },
+    }
+    json(200, j.text())
+}

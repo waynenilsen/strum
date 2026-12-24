@@ -82,3 +82,15 @@ pub fn get_num(b: [u8], no: u64) -> Option<u64> fails { BadMessage } {
     for i in 0..all.len() { if all[i].no == no { return .Some(all[i].num) } }
     .None
 }
+
+const HEX_UP: str = "0123456789ABCDEF"
+/// `s` percent-encoded for one query value.
+pub fn enc(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' { out.push_byte(b) }
+        else { out.push_byte('%'); out.push_byte(HEX_UP.byte((b >> 4).to_u64())); out.push_byte(HEX_UP.byte((b & 15).to_u64())) }
+    }
+    out.to_str() ?? ""
+}

@@ -1,0 +1,8 @@
+/// A stand-in Spotify for testing Strum: accounts, the Web API, the access point, track keys and
+/// encrypted audio, over one database file that the command line can change while it runs.
+Package {
+    name: "strum.sim"
+    entry: "strum.sim.main"
+    deps: [Dep { name: "strum.play" }]
+    ffi: Ffi { symbols: [] }
+}

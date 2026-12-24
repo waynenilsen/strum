@@ -1,0 +1,19 @@
+/// Writes JSON, commas included.
+namespace strum.sim
+
+pub struct J { priv out: std.bytes.Bytes = std.bytes.Bytes.new(), priv fresh: bool = true }
+pub fn J.new() -> J { J {} }
+priv fn J.lead(mut j: J) { if !j.fresh { j.out.push_byte(',') }; j.fresh = false }
+pub fn J.obj(mut j: J) { j.lead(); j.out.push_byte('{'); j.fresh = true }
+pub fn J.end(mut j: J) { j.out.push_byte('}'); j.fresh = false }
+pub fn J.arr(mut j: J) { j.lead(); j.out.push_byte('['); j.fresh = true }
+pub fn J.done(mut j: J) { j.out.push_byte(']'); j.fresh = false }
+pub fn J.key(mut j: J, k: str) { j.lead(); j.out.push_str(std.json.encode(k)); j.out.push_byte(':'); j.fresh = true }
+pub fn J.str(mut j: J, v: str) { j.lead(); j.out.push_str(std.json.encode(v)) }
+pub fn J.num(mut j: J, v: u64) { j.lead(); j.out.push_str("${v}") }
+pub fn J.bool(mut j: J, v: bool) { j.lead(); j.out.push_str(if v { "true" } else { "false" }) }
+pub fn J.nil(mut j: J) { j.lead(); j.out.push_str("null") }
+pub fn J.s(mut j: J, k: str, v: str) { j.key(k); j.str(v) }
+pub fn J.n(mut j: J, k: str, v: u64) { j.key(k); j.num(v) }
+pub fn J.b(mut j: J, k: str, v: bool) { j.key(k); j.bool(v) }
+pub fn J.text(j: J) -> str { j.out.to_str() ?? "" }

@@ -1,0 +1,25 @@
+/// The keys both ends of an access point connection derive from what they've said.
+namespace strum.play
+
+pub struct SessionKeys { pub proof: Vec<u8>, pub seal: Vec<u8>, pub open: Vec<u8> }
+
+/// `seal` is the player's sending key. Leading zeros of the shared secret are dropped, as Spotify does.
+pub fn session_keys(shared: [u8], said: [u8]) -> SessionKeys {
+    let from = 0u64
+    while from < shared.len && shared[from] == 0u8 { from += 1 }
+    let secret = shared[from..shared.len]
+    let data: Vec<u8> = []
+    for i in 1..6 {
+        let m: Vec<u8> = []
+        m.push_bytes(said)
+        m.push(i.to_u8())
+        data.push_bytes(std.crypto.hmac_sha1(secret, m))
+    }
+    let proof: Vec<u8> = []
+    proof.push_bytes(std.crypto.hmac_sha1(data[0..20], said))
+    let seal: Vec<u8> = []
+    seal.push_bytes(data[20..52])
+    let open: Vec<u8> = []
+    open.push_bytes(data[52..84])
+    SessionKeys { proof, seal, open }
+}

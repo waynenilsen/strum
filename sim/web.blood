@@ -1,0 +1,106 @@
+/// Requests and answers, and the forms and queries inside them.
+namespace strum.sim
+
+pub struct Req {
+    pub method: str
+    /// Which Spotify host this is for: the first part of the path.
+    pub host: str
+    pub path: str
+    pub query: str
+    /// `name: value` lines, names in lower case.
+    pub headers: Vec<(str, str)>
+    pub body: Vec<u8>
+}
+pub struct Res {
+    pub status: u64 = 200
+    pub kind: str = "application/json; charset=utf-8"
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+    /// Send only this much of the body, then hang up.
+    pub cut: Option<u64> = .None
+}
+
+pub fn Req.header(q: Req, name: str) -> str {
+    for i in 0..q.headers.len() { let (k, v) = q.headers[i].clone(); if k == name { return v } }
+    ""
+}
+pub fn form(text: str, name: str) -> str {
+    for part in text.split("&") {
+        let cut = part.split("=")
+        if cut.len() >= 2 && plain(cut[0]) == name { return plain(part[cut[0].len() + 1..part.len()]) }
+    }
+    ""
+}
+priv fn plain(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_form_lossy(mut out, s)
+    out
+}
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }) }
+    out.to_str() ?? ""
+}
+pub fn Req.arg(q: Req, name: str) -> str { form(q.query, name) }
+pub fn Req.text(q: Req) -> str { std.text.from_utf8_lossy(q.body) }
+
+pub fn bytes_of(s: str) -> Vec<u8> { let v: Vec<u8> = []; v.push_bytes(s); v }
+pub fn json(status: u64, body: str) -> Res { Res { status, body: bytes_of(body) } }
+pub fn nothing(status: u64) -> Res { Res { status, kind: "" } }
+pub fn html(status: u64, body: str) -> Res { Res { status, kind: "text/html; charset=utf-8", body: bytes_of(body) } }
+pub fn proto(body: Vec<u8>) -> Res { Res { kind: "application/x-protobuf", body: body.clone() } }
+pub fn go(url: str) -> Res { Res { status: 302, kind: "", headers: [("Location", url.clone())] } }
+
+/// Reads one request off the front of `inbox`. None until it is all there; Err when it isn't HTTP.
+pub fn read_request(mut inbox: std.bytes.Bytes) -> std.Result<Option<Req>, ()> {
+    let raw = inbox.view_of()
+    let end = 0u64
+    let found = false
+    for i in 0..raw.len {
+        if i + 4 <= raw.len && raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' { end = i; found = true; break }
+    }
+    if !found { return if raw.len > 65536 { .Err(()) } else { .Ok(.None) } }
+    let head = std.text.from_utf8_lossy(raw[0..end])
+    let lines = head.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 { return .Err(()) }
+    let headers: Vec<(str, str)> = []
+    let size = 0u64
+    for i in 1..lines.len() {
+        let colon = lines[i].split(":")
+        let name = lower(colon[0])
+        let value = if colon.len() > 1 { lines[i][colon[0].len() + 1..lines[i].len()].trim() } else { "" }
+        if name == "content-length" { size = std.num.parse_u64(value) ?? 0 }
+        headers.push((name, value))
+    }
+    if size > 1000000 { return .Err(()) }
+    if raw.len < end + 4 + size { return .Ok(.None) }
+    let body: Vec<u8> = []
+    body.push_bytes(raw[end + 4..end + 4 + size])
+    let target = first[1]
+    let parts = target.split("?")
+    let query = if parts.len() > 1 { target[parts[0].len() + 1..target.len()].clone() } else { "" }
+    let names = parts[0].split("/")
+    let host = if names.len() > 1 { names[1].clone() } else { "" }
+    let path = if names.len() > 2 { parts[0][host.len() + 1..parts[0].len()].clone() } else { "/" }
+    inbox.consume(end + 4 + size)
+    .Ok(.Some(Req { method: first[0].clone(), host, path, query, headers, body }))
+}
+
+pub fn status_text(n: u64) -> str {
+    match n {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content", 302 => "Found",
+        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        416 => "Range Not Satisfiable", 429 => "Too Many Requests", 500 => "Internal Server Error", 502 => "Bad Gateway",
+        503 => "Service Unavailable", _ => "Status",
+    }
+}
+pub fn write_response(r: Res, mut out: std.bytes.Bytes) {
+    out.push_str("HTTP/1.1 ${r.status} ${status_text(r.status)}\r\n")
+    if !r.kind.is_empty() { out.push_str("Content-Type: ${r.kind}\r\n") }
+    for i in 0..r.headers.len() { let (k, v) = r.headers[i].clone(); out.push_str("${k}: ${v}\r\n") }
+    if r.status != 204 { out.push_str("Content-Length: ${r.body.len()}\r\n") }
+    out.push_str("\r\n")
+    let n = if r.cut is .Some(c) { std.num.min(c, r.body.len()) } else { r.body.len() }
+    out.push_bytes(r.body[0..n])
+}

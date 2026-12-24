@@ -1,0 +1,180 @@
+/// A small baseline JPEG encoder, so covers arrive in the format Spotify serves.
+namespace strum.sim
+
+const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+/// How many codes there are of each length, then what they stand for (JPEG annex K, luminance).
+const DC_COUNT: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+const AC_COUNT: [u8; 16] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d]
+const AC_HEAD: [u8; 39] = [
+    0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32,
+    0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+]
+
+/// The rest of the AC symbols run in order: every (run, size) pair not in the head.
+priv fn ac_symbols() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(AC_HEAD)
+    for v in 0x16..0xfb {
+        let size = v % 16
+        if size == 0 || size > 10 { continue }
+        let b = v.to_u8()
+        let seen = false
+        for i in 0..39 { if AC_HEAD[i] == b { seen = true } }
+        if !seen { out.push(b) }
+    }
+    out
+}
+
+priv struct Codes { code: [u32; 256], size: [u8; 256] }
+priv fn codes(count: [u8; 16], symbols: Vec<u8>) -> Codes {
+    let c = Codes { code: [0u32; 256], size: [0u8; 256] }
+    let code = 0u32
+    let k = 0u64
+    for i in 0..16 {
+        for _ in 0..count[i].to_u64() {
+            c.code[symbols[k].to_u64()] = code
+            c.size[symbols[k].to_u64()] = (i + 1).to_u8()
+            code += 1u32
+            k += 1
+        }
+        code = code << 1u32
+    }
+    c
+}
+
+priv struct Out { bytes: Vec<u8> = [], acc: u32 = 0u32, bits: u32 = 0u32 }
+priv fn Out.put(mut o: Out, v: u32, n: u32) {
+    if n == 0u32 { return }
+    o.acc = (o.acc << n) | (v & ((1u32 << n) - 1u32))
+    o.bits += n
+    while o.bits >= 8u32 {
+        let b = ((o.acc >> (o.bits - 8u32)) & 255u32).to_u8()
+        o.bytes.push(b)
+        if b == 255u8 { o.bytes.push(0u8) }
+        o.bits -= 8u32
+    }
+    o.acc = o.acc & ((1u32 << o.bits) - 1u32)
+}
+/// A signed value as JPEG stores it: how many bits, and those bits.
+priv fn amount(v: i32) -> (u32, u32) {
+    let a = if v < 0i32 { 0i32 - v } else { v }
+    let n = 0u32
+    while a > 0i32 { n += 1u32; a = a >> 1i32 }
+    let bits = if v < 0i32 { ((1i32 << n.to_i32()) - 1i32 + v).to_u32() } else { v.to_u32() }
+    (n, bits)
+}
+priv fn seg(mut out: Vec<u8>, marker: u8, body: Vec<u8>) {
+    let n = body.len() + 2
+    out.push(255u8)
+    out.push(marker)
+    out.push((n >> 8).to_u8())
+    out.push((n & 255).to_u8())
+    out.push_bytes(body)
+}
+
+/// `rgb` is three bytes a pixel, `side` squared; `side` is rounded up to eights by repeating edges.
+pub fn jpeg(rgb: Vec<u8>, side: u64) -> Vec<u8> {
+    let out: Vec<u8> = [255u8, 0xd8u8]
+    seg(mut out, 0xe0u8, [0x4au8, 0x46u8, 0x49u8, 0x46u8, 0u8, 1u8, 1u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8])
+    let q = 6u8
+    let table: Vec<u8> = [0u8]
+    for _ in 0..64 { table.push(q) }
+    seg(mut out, 0xdbu8, table)
+    let hi = (side >> 8).to_u8()
+    let lo = (side & 255).to_u8()
+    seg(mut out, 0xc0u8, [8u8, hi, lo, hi, lo, 3u8, 1u8, 0x11u8, 0u8, 2u8, 0x11u8, 0u8, 3u8, 0x11u8, 0u8])
+    let dcs: Vec<u8> = []
+    for i in 0..12 { dcs.push(i.to_u8()) }
+    let acs = ac_symbols()
+    let d: Vec<u8> = [0u8]
+    d.push_bytes(DC_COUNT)
+    d.push_bytes(dcs)
+    seg(mut out, 0xc4u8, d)
+    let a: Vec<u8> = [0x10u8]
+    a.push_bytes(AC_COUNT)
+    a.push_bytes(acs)
+    seg(mut out, 0xc4u8, a)
+    seg(mut out, 0xdau8, [3u8, 1u8, 0u8, 2u8, 0u8, 3u8, 0u8, 0u8, 63u8, 0u8])
+    let dc = codes(DC_COUNT, dcs)
+    let ac = codes(AC_COUNT, acs)
+    let cosines: [f32; 64] = [0.0f32; 64]
+    for u in 0..8 { for x in 0..8 {
+        let scale = if u == 0 { 0.35355339059 } else { 0.5 }
+        cosines[8 * u + x] = (scale * std.f64.cos((2 * x + 1).to_f64() * u.to_f64() * 3.141592653589793 / 16.0)).to_f32()
+    } }
+    let o = Out {}
+    let last: [i32; 3] = [0i32; 3]
+    let blocks = (side + 7) / 8
+    for by in 0..blocks { for bx in 0..blocks { for c in 0..3 {
+        let s: [f32; 64] = [0.0f32; 64]
+        for y in 0..8 { for x in 0..8 {
+            let p = 3 * (std.num.min(8 * by + y, side - 1) * side + std.num.min(8 * bx + x, side - 1))
+            let r = rgb[p].to_f32()
+            let g = rgb[p + 1].to_f32()
+            let b = rgb[p + 2].to_f32()
+            s[8 * y + x] = if c == 0 { 0.299f32 * r + 0.587f32 * g + 0.114f32 * b - 128.0f32 }
+                else if c == 1 { 0.5f32 * b - 0.168736f32 * r - 0.331264f32 * g }
+                else { 0.5f32 * r - 0.418688f32 * g - 0.081312f32 * b }
+        } }
+        let t: [f32; 64] = [0.0f32; 64]
+        for y in 0..8 { for u in 0..8 {
+            let sum = 0.0f32
+            for x in 0..8 { sum += s[8 * y + x] * cosines[8 * u + x] }
+            t[8 * y + u] = sum
+        } }
+        let z: [i32; 64] = [0i32; 64]
+        for i in 0..64 {
+            let at = ZIGZAG[i].to_u64()
+            let sum = 0.0f32
+            for y in 0..8 { sum += t[8 * y + at % 8] * cosines[8 * (at / 8) + y] }
+            let v = sum / q.to_f32()
+            z[i] = if v < 0.0f32 { 0i32 - (0.5f32 - v).to_i32() } else { (v + 0.5f32).to_i32() }
+        }
+        let (n, bits) = amount(z[0] - last[c])
+        last[c] = z[0]
+        o.put(dc.code[n.to_u64()], dc.size[n.to_u64()].to_u32())
+        o.put(bits, n)
+        let run = 0u64
+        for i in 1..64 {
+            if z[i] == 0i32 { run += 1; continue }
+            while run > 15 { o.put(ac.code[0xf0], ac.size[0xf0].to_u32()); run -= 16 }
+            let (m, v) = amount(z[i])
+            let sym = 16 * run + m.to_u64()
+            o.put(ac.code[sym], ac.size[sym].to_u32())
+            o.put(v, m)
+            run = 0
+        }
+        if run > 0 { o.put(ac.code[0], ac.size[0].to_u32()) }
+    } } }
+    o.put(127u32, 7u32)
+    out.push_bytes(o.bytes)
+    out.push(255u8)
+    out.push(0xd9u8)
+    out
+}
+
+/// A cover drawn from an album's id: soft bands of two colors with a disc.
+pub fn cover(id: str, side: u64) -> Vec<u8> {
+    let h = std.crypto.sha256(id)
+    let rgb: Vec<u8> = []
+    let cx = side * (64 + h[6].to_u64() / 2) / 256
+    let cy = side * (64 + h[7].to_u64() / 2) / 256
+    let r = side * (50 + h[8].to_u64() / 5) / 256
+    for y in 0..side { for x in 0..side {
+        let mix = ((x * h[9].to_u64() + y * (255 - h[9].to_u64())) * 2 / side) % 512
+        let m = if mix > 255 { 511 - mix } else { mix }
+        let dx = if x > cx { x - cx } else { cx - x }
+        let dy = if y > cy { y - cy } else { cy - y }
+        let inside = dx * dx + dy * dy < r * r
+        for c in 0..3 {
+            let a = 30 + h[c].to_u64() * 3 / 4
+            let b = 30 + h[c + 3].to_u64() * 3 / 4
+            let v = (a * m + b * (255 - m)) / 255
+            rgb.push((if inside { 255 - (255 - v) / 2 } else { v }).to_u8())
+        }
+    } }
+    jpeg(rgb, side)
+}

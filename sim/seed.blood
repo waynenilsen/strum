@@ -1,0 +1,100 @@
+/// The starting library: eight openly licensed recordings, and made-up albums that reuse their
+/// audio so there is enough to scroll, search and page through.
+namespace strum.sim
+
+pub const APP: str = "57a3e57a3e57a3e57a3e57a3e57a3e00"
+
+priv struct Piece { file: str, name: str, artist: str, album: str, date: str, license: str, source: str }
+priv const PIECES: [Piece; 8] = [
+    Piece { file: "Kevin_MacLeod_-_Vibe_Ace", name: "Vibe Ace", artist: "Kevin MacLeod", album: "Jazz Sampler", date: "2010-03-01", license: "CC BY 4.0", source: "https://freemusicarchive.org/music/Kevin_MacLeod/Jazz_Sampler/Vibe_Ace" },
+    Piece { file: "Kevin_MacLeod_-_P_I_Tchaikovsky_Dance_of_the_Sugar_Plum_Fairy", name: "Dance of the Sugar Plum Fairy", artist: "Kevin MacLeod", album: "Classical Sampler", date: "2010-03-01", license: "CC BY 4.0", source: "https://freemusicarchive.org/music/Kevin_MacLeod/Classical_Sampler/Dance_of_the_Sugar_Plum_Fairy" },
+    Piece { file: "Hungarian_Dance_number_5_-_Allegro_in_F_sharp_minor_(string_orchestra)", name: "Hungarian Dance No. 5", artist: "US Army Strings", album: "Hungarian Dances", date: "2012-01-01", license: "Public domain", source: "https://musopen.org/music/43805-hungarian-dance-no-5-in-f-sharp-minor-woo-1-string-orch" },
+    Piece { file: "sorohanro_-_solo-trumpet-06", name: "Solo Trumpet 06", artist: "Mihai Sorohan", album: "Jazz Trumpet Loops", date: "2009-08-01", license: "CC BY 4.0", source: "https://freesound.org/s/77711/" },
+    Piece { file: "drese-tempo", name: "Jesu geh voran", artist: "Stefan Balke", album: "ChoraleBricks", date: "2025-01-01", license: "CC BY 4.0", source: "https://www.audiolabs-erlangen.de/resources/MIR/2025-ChoraleBricks" },
+    Piece { file: "glacier-bay-humpback", name: "Glacier Bay", artist: "National Park Service", album: "Sounds of Glacier Bay", date: "2020-11-16", license: "Public domain", source: "https://www.nps.gov/glba/learn/nature/soundclips.htm" },
+    Piece { file: "snare-accelerate", name: "Accelerating Snare", artist: "Brian McFee", album: "Drum Studies", date: "2021-01-01", license: "CC BY 4.0", source: "https://github.com/librosa/data" },
+    Piece { file: "456440__inspectorj__bird-whistling-robin-single-13", name: "Bird Whistling, Robin", artist: "InspectorJ", album: "Garden Birds", date: "2018-05-09", license: "CC BY 4.0", source: "https://freesound.org/people/InspectorJ/sounds/456440/" },
+]
+const FIRST: [str; 12] = ["Amber", "Hollow", "Paper", "Northern", "Quiet", "Electric", "Velvet", "Broken", "Golden", "Distant", "Salt", "Midnight"]
+const SECOND: [str; 12] = ["Lanterns", "Rivers", "Machines", "Gardens", "Signals", "Harbor", "Satellites", "Windows", "Orchard", "Static", "Mountains", "Letters"]
+
+/// How long an Ogg Vorbis file plays, from its last page and its sample rate.
+priv fn length_of(b: Vec<u8>) -> u64 {
+    if b.len() < 64 { return 0 }
+    let rate = b[40].to_u64() | (b[41].to_u64() << 8) | (b[42].to_u64() << 16)
+    let i = b.len() - 27
+    while i > 0 {
+        if b[i] == 'O' && b[i + 1] == 'g' && b[i + 2] == 'g' && b[i + 3] == 'S' {
+            let g = b[i + 6].to_u64() | (b[i + 7].to_u64() << 8) | (b[i + 8].to_u64() << 16) | (b[i + 9].to_u64() << 24)
+            return if rate == 0 { 0 } else { g * 1000 / rate }
+        }
+        i -= 1
+    }
+    0
+}
+
+pub fn seed(mut db: Db, music: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let users = [
+        User { id: "demo", name: "Demo Listener", password: "demo", premium: true, country: "US" },
+        User { id: "free", name: "Free Listener", password: "free", premium: false, country: "US" },
+        User { id: "outsider", name: "Not Invited", password: "outsider", premium: true, country: "US" },
+    ]
+    for u in users { db.put("user", u.id, std.json.encode(u)) }
+    let app = App { id: APP.clone(), name: "Strum", redirects: ["http://127.0.0.1:8898/login"], users: ["demo", "free"] }
+    db.put("app", APP, std.json.encode(app))
+    let ids: Vec<str> = []
+    let albums: Vec<str> = []
+    let lengths: Vec<u64> = []
+    for i in 0..8 {
+        let p = PIECES[i]
+        let files: Vec<Encoding> = []
+        let ms = 0u64
+        for (ending, format) in [(".ogg", 0u64), (".hq.ogg", 1u64)] {
+            let path = "${music}/${p.file}${ending}"
+            let b = std.sys.Fs.read(path)?
+            ms = length_of(b)
+            files.push(Encoding { format, id: hex(std.crypto.sha1(b)), path, size: b.len() })
+        }
+        db.put("audio", p.file, std.json.encode(Audio { name: p.file.clone(), files, credit: p.artist.clone(), license: p.license.clone(), source: p.source.clone() }))
+        let artist = id_for("artist ${p.artist}")
+        let album = id_for("album ${p.album}")
+        let track = id_for("track ${p.name}")
+        db.put("artist", artist, std.json.encode(Artist { id: artist.clone(), name: p.artist.clone() }))
+        db.put("album", album, std.json.encode(Album { id: album.clone(), name: p.album.clone(), artists: [artist.clone()], date: p.date.clone(), tracks: [track.clone()] }))
+        db.put("track", track, std.json.encode(Track { id: track.clone(), name: p.name.clone(), artists: [artist], album: album.clone(), number: 1, ms, explicit: false, audio: p.file.clone(), locked: false }))
+        ids.push(track)
+        albums.push(album)
+        lengths.push(ms)
+    }
+    let filler: Vec<str> = []
+    for a in 0..12 {
+        let name = "${FIRST[a]} ${SECOND[(a * 5 + 3) % 12]}"
+        let artist = id_for("artist The ${name}")
+        let album = id_for("album ${name}")
+        db.put("artist", artist, std.json.encode(Artist { id: artist.clone(), name: "The ${name}" }))
+        let songs: Vec<str> = []
+        for n in 0..10 {
+            let title = "${FIRST[(a + n * 7 + 1) % 12]} ${SECOND[(a * 3 + n) % 12]}"
+            let id = id_for("track ${name} ${n}")
+            let from = (a * 10 + n) % 8
+            let t = Track { id: id.clone(), name: title, artists: [artist.clone()], album: album.clone(), number: n + 1, ms: lengths[from], explicit: n == 4, audio: PIECES[from].file.clone(), locked: a == 11 && n == 9 }
+            db.put("track", id, std.json.encode(t))
+            songs.push(id.clone())
+            filler.push(id)
+        }
+        db.put("album", album, std.json.encode(Album { id: album.clone(), name, artists: [artist], date: "20${10 + a}-06-01", tracks: songs }))
+        albums.push(album)
+    }
+    let everything = ids.clone()
+    for f in filler { everything.push(f.clone()) }
+    let lists = [("Open Recordings", "Creative Commons and public domain", ids.clone()), ("Long Drive", "Plenty to scroll", everything.clone()), ("Late Night Study", "", [ids[0].clone(), ids[2].clone(), ids[4].clone()])]
+    for (name, about, tracks) in lists {
+        let id = id_for("playlist demo ${name}")
+        db.put("playlist", id, std.json.encode(Playlist { id: id.clone(), name: name.clone(), owner: "demo", about: about.clone(), tracks: tracks.clone() }))
+    }
+    let theirs = id_for("playlist outsider Hidden Songs")
+    db.put("playlist", theirs, std.json.encode(Playlist { id: theirs.clone(), name: "Hidden Songs", owner: "outsider", about: "Someone else's", tracks: ids.clone() }))
+    for user in ["demo", "free"] { db.put("shelf", user, std.json.encode(Shelf { songs: everything.clone(), albums: albums.clone(), recent: ids.clone() })) }
+    let kitchen = id_for("device kitchen")
+    db.put("device", kitchen, std.json.encode(Device { id: kitchen.clone(), user: "demo", name: "Kitchen Speaker", kind: "Speaker", volume: 60 }))
+}

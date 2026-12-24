@@ -1,0 +1,291 @@
+/// The server loop and the command line.
+namespace strum.sim
+
+const HELP: str = "strum-sim: a stand-in Spotify for testing Strum
+
+  seed --music DIR           start a new database from the open recordings in DIR
+  serve [--port N] [--ap-port N] [--life SECONDS]
+                             run it; --life is how long access tokens last
+  users | tracks [WORDS] | playlists | faults
+                             show what's in the database
+  user NAME PASSWORD [free]  add or change a listener
+  invite NAME                let a listener use the test app
+  playlist USER NAME [WORDS] a playlist of every track matching WORDS
+  lock ID | unlock ID        make a track unavailable, or available again
+  expire [USER]              every access token stops working now
+  revoke [USER]              refresh tokens too: they have to sign in again
+  play USER URI | pause USER | now USER
+                             what the listener's other speaker is doing
+  stop                       shut the server down
+  fault NAME [TIMES]         make something go wrong, or NAME 0 to stop:
+      rate-limit server-error garbage slow token-error login5-refused puzzle
+      spclient-error cdn-error cdn-cut ap-refused ap-drop key-refused
+
+Every command takes --db FILE (default strum-sim.db) and works while the server runs.
+"
+
+priv struct Conn {
+    fd: std.os.Fd
+    tag: u64
+    inbox: std.bytes.Bytes
+    out: std.bytes.Bytes
+    /// This is a player's connection to the access point, not a web request.
+    player: bool
+    ap: Ap
+    closing: bool
+    hold: u64
+    writing: bool
+}
+
+priv fn option(args: Vec<str>, name: str, other: str) -> str {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() } }
+    other.clone()
+}
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${text}\n") ?? () }
+
+/// Brings in lines other processes have added, then writes this process's own.
+priv fn catch_up(mut db: Db, path: str, mut seen: u64) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    if db.fresh.len() > 0 {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close(move fd) ?? ()
+        std.os.write_all(fd, db.fresh.view_of())?
+        db.fresh.clear()
+    }
+    let now = std.sys.Fs.stat(path)?.len
+    if now <= seen { return }
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close(move file) ?? ()
+    let raw: Vec<u8> = []
+    for _ in 0..now - seen { raw.push(0u8) }
+    let got = 0u64
+    while got < raw.len() {
+        let n = file.pread(mut raw[got..raw.len()], seen + got)?
+        if n == 0 { break }
+        got += n
+    }
+    // Only whole lines; the rest is still being written.
+    let end = got
+    while end > 0 && raw[end - 1] != '\n' { end -= 1 }
+    let from = 0u64
+    for i in 0..end {
+        if raw[i] == '\n' {
+            db.apply(std.text.from_utf8_lossy(raw[from..i])) ?? ()
+            from = i + 1
+        }
+    }
+    seen += end
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        let args: Vec<str> = []
+        for a in std.os.args_bytes() { args.push(std.text.from_utf8_lossy(a.view_of())) }
+        if args.len() == 0 { say(HELP); return 2 }
+        let path = option(args, "--db", "strum-sim.db")
+        try { run(args, path)? } catch {
+            std.sys.IoError { path: p, .. } => { std.sys.Stdio.eprintln("strum-sim: trouble with ${p}"); 1 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("strum-sim: system error ${code}"); 1 },
+        }
+    }
+}
+
+priv fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let db = Db.new()
+    let seen = 0u64
+    if args[0] == "seed" {
+        seed(mut db, option(args, "--music", "music"))?
+        std.sys.Fs.write(path, [])?
+        catch_up(mut db, path, mut seen)?
+        say("${db.tracks.all().len()} tracks in ${path}; sign in as demo / demo, app ${APP}")
+        return 0
+    }
+    if !std.sys.Fs.exists(path)? { std.sys.Stdio.eprintln("strum-sim: no ${path}; run seed first"); return 1 }
+    catch_up(mut db, path, mut seen)?
+    if args[0] == "serve" { serve(move db, path, seen, args)?; return 0 }
+    let one = if args.len() > 1 { args[1].clone() } else { "" }
+    let two = if args.len() > 2 { args[2].clone() } else { "" }
+    let now = std.sys.Clock.wall().ns.to_u64() / 1000000
+    match args[0] {
+        "users" => for u in db.users.all() { say("${u.id}  ${u.name}  ${if u.premium { "premium" } else { "free" }}") },
+        "tracks" => for t in db.tracks.all() { if lower(t.name).contains(lower(one)) || one.starts_with("--") { say("spotify:track:${t.id}  ${t.name}${if t.locked { "  (unavailable)" } else { "" }}") } },
+        "playlists" => for p in db.playlists.all() { say("spotify:playlist:${p.id}  ${p.name}  ${p.owner}, ${p.tracks.len()} tracks") },
+        "faults" => for f in db.faults.index.keys() { if db.faults.get(f) is .Some(x) { say("${f}  ${x.left} more") } },
+        "user" => db.put("user", one, std.json.encode(User { id: one.clone(), name: one.clone(), password: two, premium: !args.contains("free") || one == "free", country: "US" })),
+        "invite" => if db.apps.get(APP) is .Some(a) { a.users.push(one); db.put("app", APP, std.json.encode(a)) },
+        "playlist" => {
+            let words = if args.len() > 3 && !args[3].starts_with("--") { lower(args[3]) } else { "" }
+            let ids: Vec<str> = []
+            for t in db.tracks.all() { if lower(t.name).contains(words) { ids.push(t.id.clone()) } }
+            let id = id_for("playlist ${one} ${two}")
+            db.put("playlist", id, std.json.encode(Playlist { id: id.clone(), name: two, owner: one, about: "", tracks: ids }))
+            say("spotify:playlist:${id}")
+        },
+        "stop" => db.put("fault", "stop", std.json.encode(Fault { left: 1 })),
+        "lock" => lock(mut db, one, true),
+        "unlock" => lock(mut db, one, false),
+        "expire" => for k in db.accesses.index.keys() { if db.accesses.get(k) is .Some(g) { if one.is_empty() || one.starts_with("--") || g.user == one { g.expires = 0; db.put("access", k, std.json.encode(g)) } } },
+        "revoke" => {
+            for k in db.accesses.index.keys() { if db.accesses.get(k) is .Some(g) { if one.is_empty() || one.starts_with("--") || g.user == one { db.put("access", k, "-") } } }
+            for k in db.refreshes.index.keys() { if db.refreshes.get(k) is .Some(g) { if one.is_empty() || one.starts_with("--") || g.user == one { db.put("refresh", k, "-") } } }
+            for k in db.credentials.index.keys() { if db.credentials.get(k) is .Some(g) { if one.is_empty() || one.starts_with("--") || g.user == one { db.put("credential", k, "-") } } }
+        },
+        "play" => {
+            let s = Sim { db: move db, now, seed: [], base: "", ap: "" }
+            let p = s.settle(one)
+            for d in s.db.devices.all() { if d.user == one && p.device.is_empty() { p.device = d.id.clone() } }
+            p.context = if two.contains(":track:") { "" } else { two.clone() }
+            p.list = if two.contains(":track:") { [tail_id(two)] } else { s.context_tracks(two) }
+            p.at = 0
+            p.ms = 0
+            p.since = now
+            p.playing = true
+            s.keep(one, p)
+            catch_up(mut s.db, path, mut seen)?
+            return 0
+        },
+        "pause" => { if db.players.get(one) is .Some(p) { p.playing = false; db.put("player", one, std.json.encode(p)) } },
+        "now" => { if db.players.get(one) is .Some(p) { say(std.json.encode(p)) } else { say("nothing") } },
+        "fault" => {
+            let n = if two.is_empty() || two.starts_with("--") { 1 } else { std.num.parse_u64(two) ?? 1 }
+            db.put("fault", one, if n == 0 { "-" } else { std.json.encode(Fault { left: n }) })
+        },
+        _ => { say(HELP); return 2 },
+    }
+    catch_up(mut db, path, mut seen)?
+    0
+}
+
+priv fn lock(mut db: Db, uri: str, on: bool) {
+    let id = tail_id(uri)
+    if db.tracks.get(id) is .Some(t) { t.locked = on; db.put("track", id, std.json.encode(t)) }
+}
+
+/// Takes one waiting connection. False when there are none.
+priv fn welcome(door: std.os.Fd, player: bool, mut p: std.sys.Poller, mut conns: Vec<Conn>, mut tags: u64) -> bool needs { std.sys.Poll, std.os.Libc } {
+    try {
+        let fd = std.os.accept_nonblocking(door)?
+        tags += 1
+        std.sys.Poll.register(mut p, fd.borrow().raw_fd(), std.sys.Token { raw: tags }, std.sys.Interest.of(.Readable)) ?? ()
+        conns.push_linear(Conn { fd: move fd, tag: tags, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), player, ap: Ap.new(), closing: false, hold: 0, writing: false })
+        true
+    } catch { std.os.Errno { .. } => false }
+}
+
+priv fn hang_up(move conns: Vec<Conn>) needs { std.sys.Fs } {
+    conns.drain_with { move c =>
+        let Conn { fd, .. } = move c
+        std.sys.Fs.close(move fd) ?? ()
+    }
+}
+
+priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let port = std.num.parse_u64(option(args, "--port", "7777")) ?? 7777
+    let ap_port = std.num.parse_u64(option(args, "--ap-port", "7778")) ?? 7778
+    let seen = from
+    let s = Sim {
+        db: move db, now: 0, seed: std.sys.Random.bytes(32)?
+        base: "http://127.0.0.1:${port}", ap: "127.0.0.1:${ap_port}"
+        life: std.num.parse_u64(option(args, "--life", "3600")) ?? 3600
+    }
+    for a in s.db.audio.all() {
+        for f in a.files {
+            let b = std.sys.Fs.read(f.path)?
+            // Spotify's own first page: the volume adjustment sits at byte 144.
+            let whole: Vec<u8> = []
+            whole.push_bytes("OggS")
+            while whole.len() < strum.play.FRONT { whole.push(0u8) }
+            whole.push_bytes(b)
+            let n = whole.len()
+            strum.play.AudioCipher.new(file_key(f.id)).apply(0, mut whole[0..n])
+            s.files.insert(f.id.clone(), whole)
+        }
+    }
+    let home = 0x7f000001u32
+    let web = std.os.tcp_listen(home, port.to_u16(), 64i32)?
+    defer std.sys.Fs.close(move web) ?? ()
+    let ap = std.os.tcp_listen(home, ap_port.to_u16(), 64i32)?
+    defer std.sys.Fs.close(move ap) ?? ()
+    std.os.set_nonblocking(web)?
+    std.os.set_nonblocking(ap)?
+    let p = std.sys.Poll.open()?
+    std.sys.Poll.register(mut p, web.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut p, ap.borrow().raw_fd(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
+    std.sys.Stdio.eprintln("simulated Spotify at ${s.base}, access point at ${s.ap}")
+    let conns = Vec.new_linear<Conn>()
+    defer hang_up(move conns)
+    let tags = 10u64
+    let events: Vec<std.sys.PollEvent> = []
+    let buf: [u8; 16384] = [0u8; 16384]
+    while !s.db.trips("stop") {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut p, mut events, .Some(100000000u64))?
+        s.now = std.sys.Clock.wall().ns.to_u64() / 1000000
+        catch_up(mut s.db, path, mut seen)?
+        for e in events {
+            if e.token.raw == 1 { while welcome(web, false, mut p, mut conns, mut tags) {} }
+            if e.token.raw == 2 { while welcome(ap, true, mut p, mut conns, mut tags) {} }
+        }
+        let dropped = conns.len() > 0 && s.db.faults.get("ap-drop") is .Some(_)
+        let hung = false
+        let i = 0u64
+        while i < conns.len() {
+            let gone = false
+            let ready = false
+            for e in events { if e.token.raw == conns[i].tag { ready = true } }
+            if ready {
+                loop {
+                    let n = 0u64
+                    try { n = std.os.recv(conns[i].fd, mut buf)? } catch {
+                        std.os.Errno { code } => { if code != std.os.EAGAIN { gone = true }; break },
+                    }
+                    if n == 0 { gone = true; break }
+                    if conns[i].player { conns[i].ap.feed(mut s, buf[0..n]) } else { conns[i].inbox.push_bytes(buf[0..n]) }
+                }
+            }
+            if conns[i].player {
+                conns[i].ap.tick(s.now)
+                let words = conns[i].ap.out.clone()
+                conns[i].out.push_bytes(words)
+                conns[i].ap.out.clear()
+                if conns[i].ap.over() { conns[i].closing = true }
+                if dropped && !conns[i].ap.user.is_empty() { gone = true; hung = true }
+            } else {
+                while !conns[i].closing {
+                    match read_request(mut conns[i].inbox) {
+                        .Ok { value } => {
+                            let .Some(q) = value else { break }
+                            let r = s.answer(q)
+                            std.sys.Stdio.eprintln("${r.status} ${q.method} ${q.host}${q.path}${if q.host == "api.spotify.com" && !q.query.is_empty() { "?${q.query}" } else { "" }}")
+                            if s.db.trips("slow") { conns[i].hold = s.now + 2000 }
+                            if r.cut is .Some(_) { conns[i].closing = true }
+                            write_response(r, mut conns[i].out)
+                        },
+                        .Err { .. } => { conns[i].closing = true },
+                    }
+                }
+            }
+            while !gone && conns[i].out.len() > 0 && s.now >= conns[i].hold {
+                let n = 0u64
+                try { n = std.os.send(conns[i].fd, conns[i].out.view_of())? } catch {
+                    std.os.Errno { code } => { if code != std.os.EAGAIN { gone = true }; break },
+                }
+                conns[i].out.consume(n)
+            }
+            let writing = conns[i].out.len() > 0 && s.now >= conns[i].hold
+            if !gone && writing != conns[i].writing {
+                let want = if writing { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+                std.sys.Poll.modify(mut p, conns[i].fd.borrow().raw_fd(), std.sys.Token { raw: conns[i].tag }, want)?
+                conns[i].writing = writing
+            }
+            if gone || (conns[i].closing && conns[i].out.len() == 0) {
+                std.sys.Poll.deregister(mut p, conns[i].fd.borrow().raw_fd()) ?? ()
+                try {
+                    let Conn { fd, .. } = conns.swap_remove(i)?
+                    std.sys.Fs.close(move fd) ?? ()
+                } catch { std.NotFound { .. } => {} }
+            } else { i += 1 }
+        }
+        if hung { let _ = s.db.trips("ap-drop") }
+        catch_up(mut s.db, path, mut seen)?
+    }
+}
