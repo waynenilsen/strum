@@ -71,7 +71,7 @@ test "one file comes out of an archive, however it's cut up" {
     assert !half.whole()
 }
 test "the quality setting joins the ones already there" {
-    let once = prefer("app.x=1\naudio.play_bitrate_enumeration=2\n")
+    let once = prefer("app.x=1\naudio.play_bitrate_enumeration=2\n", 4)
     assert once.starts_with("app.x=1\n") && once.contains("audio.play_bitrate_enumeration=4\n") && !once.contains("=2")
-    assert prefer(once) == once
+    assert prefer(once, 4) == once
 }

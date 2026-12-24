@@ -6,7 +6,7 @@ Package {
     ffi: Ffi { symbols: [] }
     deps: [
         Dep { name: "strum", allow_ffi: true }
-        Dep { name: "strum.live", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "strum.live", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

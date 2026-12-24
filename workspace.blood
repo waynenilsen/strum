@@ -1,5 +1,5 @@
 Workspace {
-    members: ["core", "app", "live", "cli", "sim", "pkg/**"]
+    members: ["core", "app", "live", "diary", "cli", "sim", "pkg/**"]
     toolchain: "0.0.21"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

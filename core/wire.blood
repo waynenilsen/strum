@@ -44,6 +44,7 @@ pub struct Call {
     pub uri: Option<str>
     pub images: Option<Vec<Image>>
     pub owner: Option<Owner>
+    pub snapshot_id: Option<str>
 }
 @derive(std.Json) pub struct Owner { pub display_name: Option<str> }
 @derive(std.Json) pub struct Device {
@@ -69,13 +70,14 @@ pub struct Call {
 /// `/me/tracks` and `/me/player/recently-played` wrap in `track`; `/playlists/{id}/items` in `item`,
 /// once `track`.
 @derive(std.Json) pub struct Entry { pub track: Option<Track>, pub item: Option<Track> }
-@derive(std.Json) pub struct Entries { pub items: Vec<Entry> }
+@derive(std.Json) pub struct Entries { pub items: Vec<Entry>, pub total: Option<u64> }
 @derive(std.Json) pub struct SavedAlbum { pub album: Option<Album> }
 @derive(std.Json) pub struct SavedAlbums { pub items: Vec<SavedAlbum> }
 @derive(std.Json) pub struct Search { pub tracks: Option<Tracks>, pub albums: Option<Albums>, pub playlists: Option<Playlists> }
 
 @derive(std.Json) pub struct Offset { pub uri: str }
 @derive(std.Json) pub struct PlayContext { pub context_uri: str, pub offset: Offset }
+@derive(std.Json) pub struct PlayContextAt { pub context_uri: str, pub offset: Offset, pub position_ms: u64 }
 @derive(std.Json) pub struct PlayAll { pub context_uri: str }
 @derive(std.Json) pub struct PlayUris { pub uris: Vec<str>, pub offset: Offset }
 @derive(std.Json) pub struct PlayFrom { pub uris: Vec<str>, pub position_ms: u64 }
@@ -105,6 +107,7 @@ pub fn queue() -> Call { get("/me/player/queue") }
 pub fn recent() -> Call { get("/me/player/recently-played?limit=20") }
 pub fn top_tracks() -> Call { get("/me/top/tracks?time_range=short_term&limit=20") }
 pub fn saved_tracks(offset: u64) -> Call { get("/me/tracks?limit=50&offset=${offset}") }
+pub fn track(id: str) -> Call { get("/tracks/${enc(id)}") }
 pub fn saved_albums() -> Call { get("/me/albums?limit=50") }
 pub fn playlists() -> Call { get("/me/playlists?limit=50") }
 pub fn playlist_items(id: str, offset: u64) -> Call { get("/playlists/${enc(id)}/items?limit=50&offset=${offset}") }
@@ -133,6 +136,11 @@ pub fn on_device(call: Call, device: str) -> Call {
 /// Plays `uris` from the first of them, `ms` in.
 pub fn play_at(uris: Vec<str>, ms: u64) -> Call {
     Call { method: .Put, path: "/me/player/play", body: std.json.encode(PlayFrom { uris: uris.clone(), position_ms: ms }) }
+}
+/// Plays `context` from `track`, `ms` in.
+pub fn play_in(context: str, track: str, ms: u64) -> Call {
+    if ms == 0 { return play(context, [], track) }
+    Call { method: .Put, path: "/me/player/play", body: std.json.encode(PlayContextAt { context_uri: context.clone(), offset: Offset { uri: track.clone() }, position_ms: ms }) }
 }
 /// Plays `context` (an album or playlist URI) from `track`, or `uris` from it when there's no context.
 pub fn play(context: str, uris: Vec<str>, track: str) -> Call {

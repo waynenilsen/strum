@@ -1,0 +1,10 @@
+/// What Strum remembers of your listening: a SQLite file, written and read by Blood's own engine.
+Package {
+    name: "strum.diary"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "strum", allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "zip", source: .Blood }
+    ]
+}

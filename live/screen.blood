@@ -17,13 +17,14 @@ pub fn Live.carry_out(l: Live, mut s: strum.State, mut due: Dues) needs { std.sy
             .Cancel => l.give_up()
             .Page(url) => l.show_page(url)
             .SignOut => l.sign_out("")
+            .Note(n) => { let _ = l.notes.send(n.clone()) }
         }
     }
     for a in std.mem.take(mut s.asks) {
         due.count += 1
         let method = match a.call.method { .Get => "GET", .Put => "PUT", .Post => "POST", .Delete => "DELETE" }
-        let (url, px) = if a.want is .Cover(art, px) { (art.clone(), px) } else { ("${strum.wire.API}${a.call.path}", 0u64) }
-        l.ask(Job { no: due.count, method, url, body: a.call.body.clone(), token: px == 0, px })
+        let (url, px) = if a.want is .Cover(art, px) { (art.clone(), px) } else if a.want is .Ahead(art) { (art.clone(), 1u64) } else { ("${strum.wire.API}${a.call.path}", 0u64) }
+        l.ask(Job { no: due.count, method, url, body: a.call.body.clone(), token: px == 0, px, ahead: a.want is .Ahead(_) })
         due.all.push(Due { no: due.count, want: a.want.clone() })
     }
 }
@@ -42,7 +43,7 @@ pub fn Live.bring_back(l: Live, mut s: strum.State, mut due: Dues) needs { std.s
             if d.side > 0 { s.pictures.push(strum.Picture { art: art.clone(), px, side: d.side, rgba: d.body.clone() }) }
             // Not reached: worth asking again when it's next wanted.
             else if d.status == 0 { s.sought.remove(strum.cover_key(art, px)) }
-        } else { s.inbox.push(strum.Reply { want, status: d.status, body: std.text.from_utf8_lossy(d.body) }) }
+        } else if want is .Ahead(_) {} else { s.inbox.push(strum.Reply { want, status: d.status, body: std.text.from_utf8_lossy(d.body) }) }
     }
 }
 

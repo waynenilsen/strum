@@ -1,0 +1,250 @@
+/// The diary over a database in memory: what a listener does, and what comes of it.
+namespace strum.diary
+
+const DAY: i64 = 86400000
+/// Thursday the 24th of December 2026, 20:00 UTC.
+const EVE: i64 = 1798142400000
+
+priv fn song(n: u64) -> strum.Song { strum.Song { uri: "spotify:track:${n}", title: "Song ${n}", artist: if n % 2 == 0 { "Even" } else { "Odd" }, album: "Album", art: "http://a/${n}", ms: 200000 } }
+priv fn card(n: u64) -> strum.Card { strum.Card { uri: "spotify:playlist:${n}", id: "${n}", title: "List ${n}", sub: "me" } }
+priv fn at(ms: i64) -> When { When { ms, zone: 0 } }
+
+priv fn Diary.tell(mut d: Diary, note: strum.Note, ms: i64) -> Vec<strum.Told> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<strum.Told> = []
+    d.take(note, at(ms), mut out)?
+    out
+}
+priv fn Diary.hear(mut d: Diary, n: u64, ms: u64, hop: bool, when: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = d.tell(.Heard { song: song(n), ms, hop, from: .None }, when)?
+}
+priv fn Diary.fact(mut d: Diary, n: u64, when: i64) -> strum.Fact needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.facts([song(n).uri], at(when))?[0].clone()
+}
+priv fn Diary.first(mut d: Diary, ms: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } { if d.front(at(ms))? is .Front { picks, .. } { picks[0].card.title.clone() } else { "" } }
+priv fn titles(l: Vec<strum.Song>) -> str { let out = ""; for x in l { out = if out.is_empty() { x.title.clone() } else { "${out}, ${x.title}" } }; out }
+priv fn Diary.list(mut d: Diary, uri: str, when: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } { titles(d.inside(uri, at(when))?) }
+
+test "only half a minute or half a song counts as a play, and leaving early as a skip" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    d.hear(1, 30000, true, EVE)?
+    d.hear(1, 5000, true, EVE + 60000)?
+    d.hear(1, 5000, true, EVE + 120000)?
+    d.hear(1, 9000, false, EVE + 180000)?
+    let x = d.fact(1, EVE + 180000)?
+    assert x.plays == 1 && x.skips == 2 && x.run == 2 && x.ms == 49000
+    assert x.first == EVE && x.last == EVE
+    // A real play ends the row of skips.
+    d.hear(1, 150000, false, EVE + 240000)?
+    assert d.fact(1, EVE + 240000)?.run == 0
+    assert is_real(12000, 20000) && !is_real(29999, 200000)
+} }
+
+test "a play is worth half as much a month later" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    d.hear(1, 100000, false, EVE)?
+    let now = d.fact(1, EVE)?.score
+    let later = d.fact(1, EVE + 30 * DAY)?.score
+    assert now > 0.99 && now < 1.01
+    assert later > 0.49 && later < 0.51
+    // Three plays in the old days lose to two today.
+    for i in 0..3i64 { d.hear(2, 100000, false, EVE - 90 * DAY + i * 1000)? }
+    for i in 0..2i64 { d.hear(3, 100000, false, EVE + i * 1000)? }
+    assert d.list("strum:most", EVE)? == "Song 3, Song 1, Song 2"
+} }
+
+test "the front page follows use, time of day and pins" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let morning = EVE - 12 * 3600000
+    for i in 0..4i64 { let _ = d.tell(.Used(card(1)), morning - i * DAY)? }
+    for i in 0..3i64 { let _ = d.tell(.Used(card(2)), EVE - i * DAY)? }
+    assert d.first(EVE + 12 * 3600000)? == "List 1"
+    assert d.first(EVE)? == "List 2"
+    let _ = d.tell(.Pin(card(3), true), EVE)?
+    assert d.first(EVE)? == "List 3"
+    let _ = d.tell(.Pin(card(3), false), EVE)?
+    assert d.first(EVE)? == "List 2"
+} }
+
+test "times of day fall where a person would put them" {
+    // Thursday evening, Saturday morning, and early Saturday, which is still Friday night.
+    assert at(EVE).slot() == 2
+    assert at(EVE + DAY + 12 * 3600000).slot() == 4
+    assert at(EVE + DAY + 6 * 3600000).slot() == 3
+    // An hour east, eleven at night UTC is already tomorrow.
+    assert (When { ms: EVE + 3 * 3600000, zone: 3600 }).day() == at(EVE).day() + 1
+    // The 29th of February comes round every fourth year only.
+    assert anniversaries(21243).len() == 1 + 4
+    assert down(-1, 86400000) == -1 && down(-86400000, 86400000) == -1
+}
+
+test "lists that keep themselves" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.tell(.Library([song(1), song(2), song(3), song(4)]), EVE)?
+    for i in 0..6i64 { d.hear(1, 100000, false, EVE - 90 * DAY + i * 400000)? }
+    for i in 0..4i64 { d.hear(2, 100000, false, EVE - i * 400000)? }
+    d.hear(3, 100000, false, EVE - 30 * DAY)?
+    d.hear(5, 100000, false, EVE - 365 * DAY)?
+    assert d.list(strum.SAVED, EVE)? == "Song 1, Song 2, Song 3, Song 4"
+    assert d.list("strum:hot", EVE)? == "Song 2"
+    assert d.list("strum:lost", EVE)? == "Song 1"
+    assert d.list("strum:new", EVE)? == "Song 4"
+    assert d.list("strum:rare", EVE)? == "Song 3"
+    assert d.list("strum:day", EVE)? == "Song 3, Song 5"
+    // Never means never, except where it was put by hand.
+    let _ = d.tell(.Never(song(2), true), EVE)?
+    assert d.list("strum:hot", EVE)? == ""
+    assert d.list(strum.SAVED, EVE)? == "Song 1, Song 2, Song 3, Song 4"
+} }
+
+test "search knows what's played, whatever the case, and takes signs as they are" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    d.hear(11, 100000, false, EVE)?
+    for i in 0..3i64 { d.hear(12, 100000, false, EVE + i)? }
+    d.hear(13, 1000, true, EVE)?
+    let _ = d.tell(.Used(card(1)), EVE)?
+    let (songs, cards) = d.find("song 1")?
+    assert titles(songs) == "Song 12, Song 11"
+    assert cards.is_empty()
+    let (odd, _) = d.find("  odd   SONG ")?
+    assert titles(odd) == "Song 11"
+    let (none, _) = d.find("100% _' \\")?
+    assert none.is_empty()
+    let (_, lists) = d.find("list")?
+    assert lists.len() == 1
+} }
+
+test "songs heard one after the other go together" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    d.hear(1, 100000, false, EVE)?
+    d.hear(2, 100000, false, EVE + 100000)?
+    d.hear(1, 100000, false, EVE + 200000)?
+    d.hear(3, 100000, false, EVE + 300000)?
+    // Hours later is another sitting.
+    d.hear(4, 100000, false, EVE + 9000000)?
+    let told = d.tell(.About(song(1)), EVE)?
+    assert told.len() == 1
+    if told[0] is .About(a) { assert titles(a.kin) == "Song 2, Song 3"; assert a.fact.plays == 2 } else { assert false }
+} }
+
+test "a moment, the shelves, a list and where it was left come back" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let m = strum.Moment { song: .Some(song(2)), ms: 83000, queue: [song(3)], picked: 1, list: [song(1), song(2), song(3)], context: card(1).uri, from: .Some(card(1)), shuffle: false }
+    let _ = d.tell(.Now { moment: m }, EVE)?
+    let _ = d.tell(.Shelves(strum.Shelves { recent: [song(1)], top: [], mixes: [card(1)], albums: [], total: 0 }), EVE)?
+    let c = card(1)
+    c.mark = "v7"
+    let _ = d.tell(.List(c, [song(1), song(2), song(3)]), EVE)?
+    let _ = d.tell(.Saver(true), EVE)?
+    let told = d.tell(.Begin, EVE)?
+    if told[0] is .Begin { moment, shelves, saver, .. } {
+        assert saver
+        if moment is .Some(x) { assert x.ms == 83000 && x.queue.len() == 1 && x.picked == 1 } else { assert false }
+        if shelves is .Some(x) { assert x.mixes[0].title == "List 1" } else { assert false }
+    } else { assert false }
+    let page = d.tell(.Page(card(1)), EVE)?
+    if page[0] is .Page { songs, left, mark, .. } {
+        assert titles(songs) == "Song 1, Song 2, Song 3" && mark == "v7"
+        if left is .Some(l) { assert l.song.title == "Song 2" && l.ms == 83000 } else { assert false }
+    } else { assert false }
+    // Signing out leaves the listening, and none of the account's lists.
+    let _ = d.tell(.Leave, EVE)?
+    let after = d.tell(.Begin, EVE)?
+    if after[0] is .Begin { moment, shelves, saved, .. } { assert moment is .None && shelves is .None && saved.is_empty() } else { assert false }
+    assert d.list(card(1).uri, EVE)? == ""
+} }
+
+test "sums over a week, a year and all time" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    d.hear(1, 100000, false, EVE)?
+    d.hear(2, 200000, false, EVE - 3 * DAY)?
+    d.hear(2, 200000, false, EVE - 100 * DAY)?
+    d.hear(3, 60000, false, EVE - 500 * DAY)?
+    let week = d.stats(.Week, at(EVE))?
+    assert week.ms == 300000 && week.plays == 2 && week.songs.len() == 2
+    let year = d.stats(.Year, at(EVE))?
+    assert year.ms == 500000 && year.songs[0].song.title == "Song 2" && year.songs[0].plays == 2
+    assert year.artists[0].key == "Even" && year.artists[0].uses == 2
+    let all = d.stats(.Ever, at(EVE))?
+    assert all.plays == 4 && all.since == "since August 2025"
+    // Whole weeks up to today, a Thursday.
+    assert year.days.len() == 51 * 7 + 4
+    assert year.days[year.days.len() - 1] == 100000 && year.days[year.days.len() - 4] == 200000
+    let _ = d.tell(.Erase, EVE)?
+    let none = d.stats(.Ever, at(EVE))?
+    assert none.plays == 0 && none.since.is_empty()
+} }
+
+test "the same play is never written twice" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    d.hear(1, 100000, false, EVE)?
+    d.hear(1, 100000, false, EVE)?
+    assert d.fact(1, EVE)?.plays == 1
+} }
+
+const OLD: str = r#"[
+ {"ts":"2024-05-01T10:00:00Z","ms_played":180000,"master_metadata_track_name":"Braces } in \" names","master_metadata_album_artist_name":"A","master_metadata_album_album_name":"B","spotify_track_uri":"spotify:track:x1","episode_name":null,"skipped":false},
+ {"ts":"2024-05-01T10:04:00Z","ms_played":200000,"master_metadata_track_name":"Two","master_metadata_album_artist_name":"A","master_metadata_album_album_name":"B","spotify_track_uri":"spotify:track:x2","skipped":false},
+ {"ts":"2024-05-02T10:00:00Z","ms_played":4000,"master_metadata_track_name":"Two","master_metadata_album_artist_name":"A","master_metadata_album_album_name":"B","spotify_track_uri":"spotify:track:x2","skipped":true},
+ {"ts":"2024-05-02T11:00:00Z","ms_played":900000,"master_metadata_track_name":null,"master_metadata_album_artist_name":null,"master_metadata_album_album_name":null,"spotify_track_uri":null,"episode_name":"A podcast"},
+ {"ts":"broken"}, {"ts":5}
+]"#
+const SHORT: str = r#"[{"endTime":"2025-01-02 03:04","artistName":"A","trackName":"Two","msPlayed":61000},{"endTime":"2025-01-02 03:10","artistName":"Nobody","trackName":"Unheard of","msPlayed":61000}]"#
+priv fn Diary.import_all(mut d: Diary, name: str, move bytes: Vec<u8>) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(m) = Import.open(name, move bytes) else { return "none" }
+    while d.bring(mut m, at(EVE))? {}
+    m.word(true)
+}
+priv fn raw(s: str) -> Vec<u8> { let v: Vec<u8> = []; v.push_bytes(s); v }
+
+test "a history from Spotify comes in once, from a zip or a file" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let a = zip.Archive.new()
+    a.put("Spotify Extended Streaming History/Streaming_History_Audio_2024_0.json", raw(OLD), .Deflated)?
+    a.put("Spotify Extended Streaming History/Streaming_History_Video_2024.json", raw("[{\"ts\":1}]"), .Deflated)?
+    a.put("Spotify Extended Streaming History/ReadMeFirst.pdf", raw("%PDF"), .Stored)?
+    assert d.import_all("my_spotify_data.zip", a.to_bytes())? == "Brought in 3 plays from 2024."
+    assert d.import_all("my_spotify_data.zip", a.to_bytes())? == "All of that history was here already."
+    let r = d.rows("SELECT title, plays, skips, time FROM song ORDER BY uri", [])?
+    assert r.len() == 2 && text(r, 0, 0) == "Braces } in \" names" && count(r, 0, 1) == 1
+    assert count(r, 1, 1) == 1 && count(r, 1, 2) == 1 && count(r, 1, 3) == 204000
+    // The short kind has no addresses, only names.
+    assert d.import_all("StreamingHistory_music_0.json", raw(SHORT))? == "Brought in 1 plays from 2025."
+    let told = d.tell(.About(strum.Song { uri: "spotify:track:x1" }), EVE)?
+    if told[0] is .About(x) { assert titles(x.kin) == "Two" } else { assert false }
+    // Its length and cover are filled in once the song itself is met.
+    let _ = d.tell(.Known(strum.Song { uri: "spotify:track:x2", title: "Two", artist: "A, C", album: "B", art: "http://a", ms: 200000 }), EVE)?
+    assert d.songs("song WHERE uri = 'spotify:track:x2'", [])?[0].art == "http://a"
+    assert Import.open("my_spotify_data.zip", raw("PK nothing")) is .None
+    assert is_history("my_spotify_data.zip") && is_history("StreamingHistory0.json") && !is_history("photos.zip")
+} }
+
+test "a place in the song is kept without writing down the rest again" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let m = strum.Moment { song: .Some(song(2)), ms: 0, queue: [], picked: 0, list: [], context: card(1).uri, from: .Some(card(1)), shuffle: false }
+    let _ = d.tell(.Now { moment: m }, EVE)?
+    let _ = d.tell(.Place(61000), EVE)?
+    let told = d.tell(.Begin, EVE)?
+    if told[0] is .Begin { moment, .. } { if moment is .Some(x) { assert x.ms == 61000 } else { assert false } } else { assert false }
+    let page = d.tell(.Page(card(1)), EVE)?
+    if page[0] is .Page { left, .. } { if left is .Some(l) { assert l.ms == 61000 } else { assert false } } else { assert false }
+} }
+
+test "a saved song goes on top, and a removed one goes" { provide { std.sys.MemFs } {
+    let d = Diary.in_memory()?
+    defer d.close()
+    let _ = d.tell(.Library([song(1), song(2)]), EVE)?
+    let _ = d.tell(.Save(song(3), true), EVE)?
+    let _ = d.tell(.Save(song(1), false), EVE)?
+    assert d.list(strum.SAVED, EVE)? == "Song 3, Song 2"
+} }

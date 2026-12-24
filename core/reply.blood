@@ -34,12 +34,12 @@ pub fn song_of(t: strum.wire.Track) -> Option<Song> {
 }
 
 priv fn album_card(a: strum.wire.Album) -> Card {
-    Card { uri: some(a.uri), id: some(a.id), title: some(a.name), sub: names(a.artists), art: picture(a.images), is_album: true }
+    Card { uri: some(a.uri), id: some(a.id), title: some(a.name), sub: names(a.artists), art: picture(a.images), is_album: true, mark: "album" }
 }
 
 priv fn playlist_card(p: strum.wire.Playlist) -> Card {
     let by = if p.owner is .Some(o) { some(o.display_name) } else { "" }
-    Card { uri: some(p.uri), id: some(p.id), title: some(p.name), sub: if by.is_empty() { "Playlist" } else { by }, art: picture(p.images) }
+    Card { uri: some(p.uri), id: some(p.id), title: some(p.name), sub: if by.is_empty() { "Playlist" } else { by }, art: picture(p.images), mark: some(p.snapshot_id) }
 }
 
 priv fn entries(body: str) -> Vec<Song> fails { std.json.Bad } {
@@ -113,6 +113,7 @@ priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
             let d = std.json.decode<strum.wire.Devices>(body)?
             s.speakers = [Speaker { id: "", name: HERE, active: s.here }]
             for x in d.devices { if x.id is .Some(id) { if id == s.me { continue }; s.speakers.push(Speaker { id: id.clone(), name: x.name.clone(), active: x.is_active && !s.here }) } }
+            by_use(mut s)
         }
         .Liked(uri) => {
             let yes = std.json.decode<Vec<bool>>(body)?
@@ -126,45 +127,68 @@ priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
             for x in all { if !seen.contains(x.uri) { seen.put(x.uri.clone(), true); songs.push(x.clone()) } }
             seek_art(mut s, songs, [])
             s.recent = songs
+            know(mut s, s.recent.clone())
+            shelve(mut s)
             // Something to start with, as it was left.
             if s.song is .None && s.recent.len() > 0 && s.here { ready(mut s, .Recent, 0) }
         }
-        .Top => { let songs = tracks(std.json.decode<strum.wire.Tracks>(body)?); seek_art(mut s, songs, []); s.top = songs }
+        .Top => { let songs = tracks(std.json.decode<strum.wire.Tracks>(body)?); seek_art(mut s, songs, []); s.top = songs; know(mut s, s.top.clone()); shelve(mut s) }
         .Saved(from) => {
-            s.more_saved = std.json.decode<strum.wire.Entries>(body)?.items.len() == 50
+            let page = std.json.decode<strum.wire.Entries>(body)?
             let songs = entries(body)?
-            seek_art(mut s, songs, [])
+            let more = page.items.len() == 50
             s.known = true
+            if s.mine.on { gather(mut s, from, songs, more, page.total ?? 0); return }
+            s.more_saved = more
+            seek_art(mut s, songs, [])
             if from == 0 { s.saved = [] }
             for x in songs { s.saved.push(x.clone()) }
+        }
+        .Track(uri) => {
+            if move song_of(std.json.decode<strum.wire.Track>(body)?) is .Some(song) { if song.uri == uri { christen(mut s, song) } }
         }
         .Mixes => {
             let p = std.json.decode<strum.wire.Playlists>(body)?
             let cards: Vec<Card> = []
             for x in p.items { if x is .Some(one) { cards.push(playlist_card(one)) } }
             seek_art(mut s, [], cards)
+            for i in 0..cards.len() { cards[i].no = i }
             s.mixes = cards
+            arrange(mut s)
+            shelve(mut s)
         }
         .Albums => {
             let p = std.json.decode<strum.wire.SavedAlbums>(body)?
             let cards: Vec<Card> = []
             for x in p.items { if x.album is .Some(one) { cards.push(album_card(one)) } }
             seek_art(mut s, [], cards)
+            for i in 0..cards.len() { cards[i].no = i }
             s.albums = cards
+            arrange(mut s)
+            shelve(mut s)
         }
         .Page(uri, from) => {
-            let (card, before, shown) = if s.page is .Some(p) { (p.card.clone(), p.songs.clone(), p.shown) } else { return }
+            let old = if s.page is .Some(p) { p.clone() } else { return }
+            let (card, shown) = (old.card.clone(), old.shown)
             if card.uri != uri { return }
             let count = if card.is_album { std.json.decode<strum.wire.Tracks>(body)?.items.len() } else { std.json.decode<strum.wire.Entries>(body)?.items.len() }
             let songs = if card.is_album { tracks(std.json.decode<strum.wire.Tracks>(body)?) } else { entries(body)? }
             // An album's own track list leaves the album out.
             if card.is_album { for i in 0..songs.len() { songs[i].art = card.art.clone(); songs[i].album = card.title.clone() } }
             if from < ROWS { seek_art(mut s, songs, []) }
-            let all: Vec<Song> = if from == 0 { [] } else { before }
+            let all: Vec<Song> = if from == 0 { [] } else if old.kept { old.coming.clone() } else { old.songs.clone() }
             for x in songs { all.push(x.clone()) }
+            know(mut s, songs)
             // Long lists come in parts.
-            if count == 50 && from < 950 { s.asks.push(Ask { want: .Page(card.uri.clone(), from + 50), call: page_call(card, from + 50) }) }
-            s.page = .Some(Page { card, songs: all, loading: false, shown })
+            let more = count == 50 && from < 950
+            if more { s.asks.push(Ask { want: .Page(card.uri.clone(), from + 50), call: page_call(card, from + 50) }) }
+            else { jot(mut s, .List(card.clone(), all.clone())) }
+            let next = old.clone()
+            next.loading = false
+            // The version kept here stays on show until all of the new one is in.
+            if old.kept && more { next.coming = all } else { next.songs = all; next.coming = []; next.kept = false }
+            next.shown = shown
+            s.page = .Some(next)
         }
         .Search(no) => {
             if no != s.query_no { return }
@@ -178,8 +202,10 @@ priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
             s.search_cut = false
             s.found = songs
             s.found_cards = cards
+            apart(mut s)
+            know(mut s, s.found.clone())
         }
-        .Nothing | .Told(_) | .Cover(_, _) => {}
+        .Nothing | .Told(_) | .Cover(_, _) | .Ahead(_) => {}
     }
 }
 
@@ -235,7 +261,8 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
         s.asks.push(Ask { want: .Player, call: strum.wire.player() })
     }
     if want is .Page(uri, from) {
-        let card = if s.page is .Some(p) { p.card.clone() } else { Card {} }
+        let (card, kept) = if s.page is .Some(p) { (p.card.clone(), p.kept) } else { (Card {}, false) }
+        if kept { return }
         if card.uri == uri && from == 0 {
             s.page = .Some(Page { card, songs: [], loading: false, note: if status == 403 || status == 404 { "Spotify only shows apps the songs in playlists you own." } else { "Spotify couldn’t be reached. Go back and try again." } })
         }

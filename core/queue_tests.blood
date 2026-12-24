@@ -16,7 +16,7 @@ priv fn queue(s: State) -> str { let o = ""; for x in s.queue { o = "${o}${x.uri
 priv fn told(mut s: State) -> str {
     let o = ""
     for x in std.mem.take(mut s.orders) {
-        let w = match x { .Say(t) => t.replace("\"type\":\"command\",\"command\":", "").replace("\"", ""), .Key(k) => "key ${k}", .Again => "again", .SignIn(c) => "signin ${c}", .Cancel => "cancel", .Page(u) => "page ${u}", .SignOut => "signout" }
+        let w = match x { .Say(t) => t.replace("\"type\":\"command\",\"command\":", "").replace("\"", ""), .Key(k) => "key ${k}", .Again => "again", .SignIn(c) => "signin ${c}", .Cancel => "cancel", .Page(u) => "page ${u}", .SignOut => "signout", .Note(_) => "" }
         o = "${o}${w}"
     }
     o

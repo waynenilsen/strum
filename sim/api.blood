@@ -96,6 +96,9 @@ priv fn Sim.playlist(s: Sim, mut j: J, p: Playlist) {
     j.s("type", "user")
     j.end()
     j.b("public", false)
+    let all = ""
+    for x in p.tracks { all = "${all} ${x}" }
+    j.s("snapshot_id", id_for("snapshot${all}"))
     j.key("items"); j.obj(); j.n("total", p.tracks.len()); j.end()
     j.end()
 }

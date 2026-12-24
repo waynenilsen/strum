@@ -285,15 +285,15 @@ priv fn Live.save_key(l: Live, key: str) needs { std.sys.Fs, std.sys.Process } f
     fail Snag { why: "Soloist wouldn’t start on this computer." }
 }
 
-/// Asks for 320 kbps, the best that isn't lossless, and leaves every other setting as it is.
+/// Asks for 320 kbps, the best that isn't lossless, or 96 when data is to be saved, and leaves every other setting as it is.
 priv fn Live.settle_quality(l: Live) needs { std.sys.Fs } {
     let files: Vec<str> = [l.keep_at("settings/prefs")]
     for e in std.sys.Fs.list(l.keep_at("settings/Users")) ?? Vec.new<std.sys.DirEntry>() { files.push(l.keep_at("settings/Users/${e.name}/prefs")) }
     std.sys.Fs.make_dir_all(l.keep_at("settings")) ?? ()
-    for f in files { let all: Vec<u8> = []; all.push_bytes(prefer(words_in(f))); std.sys.Fs.write(f, all) ?? () }
+    for f in files { let all: Vec<u8> = []; all.push_bytes(prefer(words_in(f), if l.sparing() { 2 } else { 4 })); std.sys.Fs.write(f, all) ?? () }
 }
-fn prefer(old: str) -> str {
-    let ours = ["audio.play_bitrate_enumeration=4", "audio.play_bitrate_non_metered_enumeration=4", "audio.play_bitrate_non_metered_migrated=true"]
+fn prefer(old: str, level: u64) -> str {
+    let ours = ["audio.play_bitrate_enumeration=${level}", "audio.play_bitrate_non_metered_enumeration=${level}", "audio.play_bitrate_non_metered_migrated=true"]
     let out = ""
     for line in old.split("\n") {
         let mine = line.is_empty()

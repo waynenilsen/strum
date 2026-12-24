@@ -1,0 +1,110 @@
+/// The thread that keeps the diary. It has the file to itself, so nothing on the screen ever waits for the disk.
+namespace strum.live
+
+/// What it's in the middle of.
+pub struct Pen { priv import: Option<strum.diary.Import> = .None, priv broken: bool = false, priv zone: i64 = 0 }
+pub fn Pen.new(zone: i64) -> Pen { Pen { zone } }
+
+fn Live.diary_path(l: Live) -> str { "${l.den}/diary.db" }
+/// How far local time is from UTC, in seconds. For the main thread only: C's clock isn't made for more.
+pub fn zone() -> i64 needs { std.sys.Clock } { std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0 }
+fn Pen.when(p: Pen) -> strum.diary.When needs { std.sys.Clock } { strum.diary.When { ms: std.sys.Clock.wall().ns / 1000000, zone: p.zone } }
+
+/// Opens it, starting a new one if the old can't be read. The old one is put aside, not thrown away.
+pub fn Live.open_diary(l: Live) -> strum.diary.Diary needs { std.sys.Fs } fails { bsqlite.Error } {
+    std.sys.Fs.make_dir_all(l.den) ?? ()
+    let path = l.diary_path()
+    try { return strum.diary.Diary.open(path)? } catch { e => if !(e is .Corrupt || e is .InvalidHeader || e is .Truncated) { fail e } }
+    std.sys.Fs.rename(path, "${path}.old") ?? ()
+    for x in ["-wal", "-shm"] { std.sys.Fs.remove("${path}${x}") ?? () }
+    strum.diary.Diary.open(path)?
+}
+
+/// Writes one note down and passes on what there is to say about it.
+fn Live.write_down(l: Live, mut d: strum.diary.Diary, mut p: Pen, note: strum.Note) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    if p.broken { return }
+    if note is .Import { p.import = l.find_history(); return }
+    if note is .Saver(on) { l.spare(on) }
+    let out: Vec<strum.Told> = []
+    try { d.take(note, p.when(), mut out)? } catch { e => {
+        p.broken = true
+        out = [.Trouble(if e is .Full { "There’s no room left to remember what you play." } else { "Strum can’t remember what you play: its diary can’t be written." })]
+    } }
+    for x in out { l.tell(.Told(x.clone())) }
+}
+/// Some more of an import. False when there's none under way.
+fn Live.import_more(l: Live, mut d: strum.diary.Diary, mut p: Pen) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let .Some(m) = std.mem.take(mut p.import) else { return false }
+    let before = m.took
+    let more = try { d.bring(mut m, p.when())? } catch { _ => { l.tell(.Told(.Import("The history couldn’t be brought in."))); return false } }
+    if !more { l.tell(.Told(.Import(m.word(true)))); return false }
+    if m.took != before { l.tell(.Told(.Import(m.word(false)))) }
+    p.import = .Some(move m)
+    true
+}
+/// The history Spotify sent, where a browser would have put it.
+priv fn Live.find_history(l: Live) -> Option<strum.diary.Import> needs { std.sys.Fs, std.sys.Net } {
+    for dir in l.landings {
+        let best = ""
+        for e in std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>() { if strum.diary.is_history(e.name) && (best.is_empty() || e.name.ends_with(".zip")) { best = e.name.clone() } }
+        if best.is_empty() { continue }
+        if move strum.diary.Import.open(best, std.sys.Fs.read("${dir}/${best}") ?? Vec.new<u8>()) is .Some(m) { return .Some(move m) }
+    }
+    l.tell(.Told(.Import("No history found in Downloads. Ask for it at spotify.com/account/privacy; it comes by mail after some days.")))
+    .None
+}
+
+/// The whole thread. It writes everything it was given before it ends.
+pub fn Live.remember_all(l: Live, zone: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let d = try { l.open_diary()? } catch { _ => {
+        l.tell(.Told(.Trouble("Strum can’t remember what you play: its diary can’t be opened.")))
+        loop { let _ = try { l.notes.recv()? } catch { std.sync.ChannelClosed { .. } => return } }
+        return
+    } }
+    defer d.close()
+    let p = Pen.new(zone)
+    loop {
+        // An import gives way to everything else.
+        if l.import_more(mut d, mut p) {
+            match l.notes.try_recv() {
+                .Ok { value } => l.write_down(mut d, mut p, value)
+                .Err { error } => if error is .Closed { return }
+            }
+            continue
+        }
+        let note = try { l.notes.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        l.write_down(mut d, mut p, note)
+    }
+}
+
+/// Notes that data is to be saved, for Soloist's next start.
+priv fn Live.spare(l: Live, on: bool) needs { std.sys.Fs } {
+    if on { std.sys.Fs.write("${l.den}/saver", [49u8].to_vec()) ?? () } else { std.sys.Fs.remove("${l.den}/saver") ?? () }
+}
+fn Live.sparing(l: Live) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${l.den}/saver") ?? false }
+
+// --- Covers ---
+
+/// How much room covers may take on disk: some thousands of them.
+const COVER_ROOM: u64 = 64000000
+priv fn Live.cover_path(l: Live, url: str) -> str { "${l.den}/covers/${std.enc.base64_str(std.crypto.sha256(url), .UrlNoPad)}" }
+fn Live.kept_cover(l: Live, url: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(l.cover_path(url)) ?? Vec.new<u8>() }
+fn Live.keep_cover(l: Live, url: str, body: Vec<u8>) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("${l.den}/covers") ?? ()
+    // Whole or not at all: a cover cut short would stay broken.
+    std.sys.Fs.write_atomic(l.cover_path(url), body) ?? ()
+}
+/// Clears out the oldest covers once there are too many. Once at the start is enough.
+fn Live.trim_covers(l: Live, room: u64) needs { std.sys.Fs } {
+    let all: Vec<(i64, u64, str)> = []
+    let total = 0u64
+    for e in std.sys.Fs.list("${l.den}/covers") ?? Vec.new<std.sys.DirEntry>() {
+        let path = "${l.den}/covers/${e.name}"
+        let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
+        total += st.len
+        all.push((st.modified.ns, st.len, path))
+    }
+    if total <= room { return }
+    all.sort_by { a, b => let (x, _, _) = a; let (y, _, _) = b; if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    for (_, size, path) in all { if total <= room / 4 * 3 { return }; std.sys.Fs.remove(path) ?? (); total -= size }
+}

@@ -25,7 +25,9 @@ priv fn Bell.close(move b: Bell) needs { std.sys.Net } {
 }
 
 /// A web request for one of the workers. With `px` it's a picture, wanted no more than that many pixels across.
-pub struct Job { pub no: u64, pub method: str, pub url: str, pub body: str = "", pub token: bool = true, pub px: u64 = 0 }
+pub struct Job { pub no: u64, pub method: str, pub url: str, pub body: str = "", pub token: bool = true, pub px: u64 = 0
+    /// Only to have on disk.
+    pub ahead: bool = false }
 /// An answer. A picture comes as RGBA, `side` across.
 pub struct Done { pub no: u64, pub status: u64, pub body: Vec<u8>, pub side: u64 = 0 }
 
@@ -54,6 +56,8 @@ pub struct Live {
     /// Where Soloist and all it keeps are.
     priv den: str
     priv chip: u8
+    /// Where a browser puts what it downloads, and the places to look after that.
+    priv landings: Vec<str>
     priv desk: std.sync.Mutex<Desk>
     priv screen: Bell
     priv air: Bell
@@ -62,25 +66,30 @@ pub struct Live {
     priv doors: std.sync.Channel<str>
     /// How loud Soloist should start, each time it's to be started.
     priv starts: std.sync.Channel<u64>
+    /// For the diary.
+    priv notes: std.sync.Channel<strum.Note>
 }
 
 pub fn Live.new(sim: str, path: str, den: str, move session: Session) -> Live needs { std.sys.Unix, std.sys.Net, std.sys.Env } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let landings: Vec<str> = [std.sys.Env.var("XDG_DOWNLOAD_DIR") ?? "${home}/Downloads", "${home}/Downloads", home]
     let screen = Bell.new()?
     errdefer screen.close()
     let air = Bell.new()?
     Live {
-        sim: sim.clone(), path: path.clone(), den: den.clone(), chip: chip(), desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
-        screen: move screen, air: move air, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0), starts: std.sync.Channel.new<u64>(0)
+        sim: sim.clone(), path: path.clone(), den: den.clone(), chip: chip(), landings, desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
+        screen: move screen, air: move air, jobs: std.sync.Channel.new<Job>(0), doors: std.sync.Channel.new<str>(0), starts: std.sync.Channel.new<u64>(0), notes: std.sync.Channel.new<strum.Note>(0)
     }
 }
 pub fn Live.close(move l: Live) needs { std.sys.Net } {
-    let Live { desk, screen, air, jobs, doors, starts, .. } = move l
+    let Live { desk, screen, air, jobs, doors, starts, notes, .. } = move l
     let _ = std.sync.Mutex.into_inner(move desk)
     screen.close()
     air.close()
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move doors)
     std.sync.Channel.release(move starts)
+    std.sync.Channel.release(move notes)
 }
 /// Readable when there is news.
 pub fn Live.fd(l: Live) -> i32 { l.screen.fd() }
@@ -90,6 +99,7 @@ pub fn Live.quit(l: Live) needs { std.sys.Net } {
     std.sync.Channel.close(l.jobs)
     std.sync.Channel.close(l.doors)
     std.sync.Channel.close(l.starts)
+    std.sync.Channel.close(l.notes)
     l.air.ring()
 }
 

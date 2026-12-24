@@ -1,7 +1,7 @@
 /// What Strum knows and what can happen to it. Nothing here touches the network or the window.
 namespace strum
 
-pub struct Song {
+@derive(std.Json) pub struct Song {
     pub uri: str = ""
     pub title: str = ""
     pub artist: str = ""
@@ -11,13 +11,17 @@ pub struct Song {
 }
 
 /// An album or a playlist.
-pub struct Card {
+@derive(std.Json) pub struct Card {
     pub uri: str = ""
     pub id: str = ""
     pub title: str = ""
     pub sub: str = ""
     pub art: str = ""
     pub is_album: bool = false
+    /// Spotify’s mark for this version of it: another means its songs have changed.
+    pub mark: str = ""
+    /// Its place in Spotify’s own order.
+    pub no: u64 = 0
 }
 
 pub struct Speaker { pub id: str, pub name: str, pub active: bool }
@@ -36,6 +40,8 @@ pub enum Order {
     /// A page for the browser.
     Page(str)
     SignOut
+    /// For the diary.
+    Note(Note)
 }
 
 /// What that part has to say.
@@ -51,6 +57,8 @@ pub enum Heard {
     SignedOut(str)
     /// Signing in stopped, and why.
     Failed(str)
+    /// The diary answers.
+    Told(Told)
 }
 
 /// How far Soloist has got: it needs a key, then to be fetched, then to be picked once in a Spotify app.
@@ -65,10 +73,10 @@ pub struct Cover { pub image: ui.ImageId, pub tint: ui.Color }
 
 @derive(Copy, Eq) pub enum Tab { Home, Search, Library }
 @derive(Copy, Eq) pub enum Repeat { Off, Context, Track }
-@derive(Copy, Eq) pub enum Sheet { None, Queue, Speakers }
+@derive(Copy, Eq) pub enum Sheet { None, Queue, Speakers, Shuffle, Sleep, About, Stats }
 /// Which list a row or card is in.
-@derive(Copy, Eq) pub enum List { Recent, Top, Found, Saved, Page, Queue }
-@derive(Copy, Eq) pub enum Shelf { Mixes, Albums, FoundCards }
+@derive(Copy, Eq) pub enum List { Recent, Top, Found, Saved, Page, Queue, Near, Kin, Tops }
+@derive(Copy, Eq) pub enum Shelf { Mixes, Albums, FoundCards, Front, Smart, NearCards }
 @derive(Copy, Eq) pub enum Grip { Mini, Cover }
 
 pub enum Msg {
@@ -119,6 +127,30 @@ pub enum Msg {
     ToastDone(u64)
     SignOut
     Quit
+    /// Play one of the front page's picks, from where it was left.
+    Go(u64)
+    /// Go on with the page on show from where it was left.
+    Resume
+    Pin
+    Mix(Mix)
+    Sort(Sort)
+    /// Stop after this many minutes, with the song, or not at all.
+    SleepIn(u64)
+    SleepSong
+    SleepOff
+    /// The button beside a message.
+    Act
+    About(List, u64)
+    AboutNow
+    /// For the song on its own page: play it next, start it here from now on or at the beginning, pass over it.
+    AddNext
+    StartHere
+    StartFirst
+    Never(bool)
+    Stats(Span)
+    Saver
+    Import
+    Forget
 }
 
 /// What a reply is for, so that it lands in the right place.
@@ -139,6 +171,10 @@ pub enum Want {
     /// A page's songs from this one on.
     Page(str, u64)
     Search(u64)
+    /// What a song is called.
+    Track(str)
+    /// A cover to have on disk before it's needed.
+    Ahead(str)
     /// A cover, this many pixels across.
     Cover(str, u64)
 }
@@ -154,7 +190,10 @@ const ROWS: u64 = 60
 /// The name this computer goes by among the speakers.
 pub const HERE: str = "This device"
 
-pub struct Page { pub card: Card, pub songs: Vec<Song> = [], pub loading: bool = true, pub shown: u64 = ROWS, pub note: str = "" }
+pub struct Page { pub card: Card, pub songs: Vec<Song> = [], pub loading: bool = true, pub shown: u64 = ROWS, pub note: str = ""
+    /// Where it was left, whether it's pinned, and a newer version of its songs still coming in.
+    pub left: Option<Left> = .None, pub pinned: bool = false, pub coming: Vec<Song> = [], pub kept: bool = false
+}
 
 pub struct State {
     pub demo: bool = false
@@ -246,6 +285,7 @@ pub struct State {
     pub pictures: Vec<Picture> = []
     /// What was to play when Spotify had no active speaker; it goes to the next one chosen.
     pub pending: Option<strum.wire.Call> = .None
+    pub mine: Mine = Mine {}
 }
 
 pub fn State.position(s: State) -> u64 {
@@ -268,6 +308,9 @@ pub fn State.songs(s: State, l: List) -> view Vec<Song> {
         .Saved => s.saved
         .Queue => s.queue
         .Page => if s.page is .Some(p) { p.songs } else { s.recent }
+        .Near => s.mine.near
+        .Kin => s.mine.kin
+        .Tops => s.mine.tops
     }
 }
 
@@ -276,6 +319,9 @@ pub fn State.cards(s: State, shelf: Shelf) -> view Vec<Card> {
         .Mixes => s.mixes
         .Albums => s.albums
         .FoundCards => s.found_cards
+        .Front => s.mine.front
+        .Smart => s.mine.smart
+        .NearCards => s.mine.near_cards
     }
 }
 

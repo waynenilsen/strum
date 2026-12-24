@@ -1,0 +1,372 @@
+/// The diary: one SQLite file with every song heard, and running totals beside them, so that a small
+/// phone never has to add up years of listening to draw a screen.
+namespace strum.diary
+
+/// Scores grow with time instead of shrinking with it: a play now adds twice what one a month ago
+/// did. Old scores never need touching, and an index keeps them in order.
+const MONTH: f64 = 30.0
+const WEEK: f64 = 10.0
+const EPOCH: f64 = 18262.0
+/// What a play at `ms` is worth, when its worth halves every `half` days.
+fn worth(ms: i64, half: f64) -> f64 { std.f64.exp2((ms.to_f64() / 86400000.0 - EPOCH) / half) }
+
+const TABLES: str = "
+CREATE TABLE IF NOT EXISTS song(id INTEGER PRIMARY KEY, uri TEXT NOT NULL UNIQUE, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
+  art TEXT NOT NULL, ms INTEGER NOT NULL, plays INTEGER NOT NULL DEFAULT 0, skips INTEGER NOT NULL DEFAULT 0, run INTEGER NOT NULL DEFAULT 0,
+  time INTEGER NOT NULL DEFAULT 0, first INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL DEFAULT 0, heat REAL NOT NULL DEFAULT 0,
+  hot REAL NOT NULL DEFAULT 0, start INTEGER NOT NULL DEFAULT 0, never INTEGER NOT NULL DEFAULT 0, saved INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS song_heat ON song(heat);
+CREATE INDEX IF NOT EXISTS song_hot ON song(hot);
+CREATE INDEX IF NOT EXISTS song_saved ON song(saved);
+CREATE INDEX IF NOT EXISTS song_title ON song(title);
+CREATE TABLE IF NOT EXISTS play(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, song INTEGER NOT NULL, ms INTEGER NOT NULL, real INTEGER NOT NULL, day INTEGER NOT NULL, old INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS play_day ON play(day);
+CREATE INDEX IF NOT EXISTS play_song ON play(song, at);
+CREATE TABLE IF NOT EXISTS day(day INTEGER PRIMARY KEY, ms INTEGER NOT NULL, plays INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS kin(a INTEGER NOT NULL, b INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(a, b)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS card(uri TEXT PRIMARY KEY, id TEXT NOT NULL, title TEXT NOT NULL, sub TEXT NOT NULL, art TEXT NOT NULL, album INTEGER NOT NULL,
+  uses INTEGER NOT NULL DEFAULT 0, heat REAL NOT NULL DEFAULT 0, pin INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL DEFAULT '', at_ms INTEGER NOT NULL DEFAULT 0, mark TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS habit(uri TEXT NOT NULL, slot INTEGER NOT NULL, heat REAL NOT NULL, PRIMARY KEY(uri, slot)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS speaker(name TEXT PRIMARY KEY, uses INTEGER NOT NULL, heat REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS kept(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS list(card TEXT NOT NULL, n INTEGER NOT NULL, song INTEGER NOT NULL, PRIMARY KEY(card, n)) WITHOUT ROWID;
+"
+
+/// Division that rounds down, before 1970 too.
+fn down(a: i64, b: i64) -> i64 { let q = a / b; if a % b < 0 { q - 1 } else { q } }
+
+/// The time a note is written at, and the listener's distance from UTC in seconds.
+@derive(Copy) pub struct When { pub ms: i64, pub zone: i64 }
+fn When.day(w: When) -> i64 { down(w.ms + w.zone * 1000, 86400000) }
+fn When.at_day(w: When, ms: i64) -> i64 { down(ms + w.zone * 1000, 86400000) }
+/// Morning, day, evening or night, on a weekday or at the weekend: 0 to 7.
+fn When.slot(w: When) -> i64 {
+    let hour = down(w.ms + w.zone * 1000, 3600000) % 24
+    let part: i64 = if hour < 5 { 3 } else if hour < 11 { 0 } else if hour < 17 { 1 } else if hour < 22 { 2 } else { 3 }
+    // The day numbered 0 was a Thursday. The small hours still belong to the night before.
+    let week = (down(w.ms + w.zone * 1000 - 18000000, 86400000) + 3) % 7
+    if week >= 5 { part + 4 } else { part }
+}
+
+pub linear struct Diary { priv db: bsqlite.Database, priv last: i64 = 0, priv last_at: i64 = 0 }
+
+pub fn Diary.open(path: str) -> Diary needs { std.sys.Fs } fails { bsqlite.Error } { settle(bsqlite.Database.open_rw_trusted(path)?)? }
+/// One that's forgotten afterwards, for tests.
+pub fn Diary.in_memory() -> Diary needs { std.sys.Fs } fails { bsqlite.Error } { settle(bsqlite.Database.open_memory_rw()?)? }
+priv fn settle(move db: bsqlite.Database) -> Diary needs { std.sys.Fs } fails { bsqlite.Error } {
+    let d = Diary { db: move db }
+    errdefer d.close()
+    // A power cut may cost the last song or two, never the diary, and flash is spared a flush per song.
+    let _ = d.db.exec("PRAGMA journal_mode=WAL")?
+    let _ = d.db.exec("PRAGMA synchronous=NORMAL")?
+    let _ = d.db.exec(TABLES)?
+    move d
+}
+pub fn Diary.close(move d: Diary) needs { std.sys.Fs } { let Diary { db, .. } = move d; bsqlite.Database.close(move db) }
+
+// --- SQL, a little shorter ---
+
+fn t(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+fn n(i: i64) -> bsqlite.OwnedVal { .Int(i) }
+fn u(i: u64) -> bsqlite.OwnedVal { .Int(i.to_i64()) }
+fn f(x: f64) -> bsqlite.OwnedVal { .Real(x) }
+fn Diary.run(mut d: Diary, sql: str, args: [bsqlite.OwnedVal]) needs { std.sys.Fs } fails { bsqlite.Error } { let _ = d.db.exec_params(sql, args)? }
+fn Diary.rows(mut d: Diary, sql: str, args: [bsqlite.OwnedVal]) -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error } { d.db.query_params(sql, args)? }
+fn text(r: bsqlite.RowSet, i: u64, c: u64) -> str { if r.cell(i, c) is .Some(v) { if v is .Text(b) { return std.text.from_utf8_lossy(b) } }; "" }
+fn whole(r: bsqlite.RowSet, i: u64, c: u64) -> i64 { if r.cell(i, c) is .Some(v) { match v { .Int(x) => return x, .Real(x) => return x.to_i64(), _ => {} } }; 0 }
+fn count(r: bsqlite.RowSet, i: u64, c: u64) -> u64 { std.num.max(whole(r, i, c), 0).to_u64() }
+fn real(r: bsqlite.RowSet, i: u64, c: u64) -> f64 { if r.cell(i, c) is .Some(v) { match v { .Int(x) => return x.to_f64(), .Real(x) => return x, _ => {} } }; 0.0 }
+
+const SONG: str = "song.uri, song.title, song.artist, song.album, song.art, song.ms"
+fn song_at(r: bsqlite.RowSet, i: u64) -> strum.Song { strum.Song { uri: text(r, i, 0), title: text(r, i, 1), artist: text(r, i, 2), album: text(r, i, 3), art: text(r, i, 4), ms: count(r, i, 5) } }
+fn Diary.songs(mut d: Diary, more: str, args: [bsqlite.OwnedVal]) -> Vec<strum.Song> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = d.rows("SELECT ${SONG} FROM ${more}", args)?
+    let out: Vec<strum.Song> = []
+    for i in 0..r.len() { out.push(song_at(r, i)) }
+    out
+}
+const CARD: str = "uri, id, title, sub, art, album"
+fn card_at(r: bsqlite.RowSet, i: u64) -> strum.Card { strum.Card { uri: text(r, i, 0), id: text(r, i, 1), title: text(r, i, 2), sub: text(r, i, 3), art: text(r, i, 4), is_album: whole(r, i, 5) != 0 } }
+
+/// The song's number, making a line for it if it's new. What was missing about it is filled in.
+fn Diary.song(mut d: Diary, s: strum.Song) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let had = d.rows("SELECT id, art, ms, album FROM song WHERE uri = ?", [t(s.uri)])?
+    if had.len() > 0 {
+        let id = whole(had, 0, 0)
+        if (!s.art.is_empty() && text(had, 0, 1) != s.art) || (s.ms > 0 && count(had, 0, 2) != s.ms) || (text(had, 0, 3).is_empty() && !s.album.is_empty()) {
+            d.run("UPDATE song SET title = ?, artist = ?, album = CASE WHEN ?3 = '' THEN album ELSE ?3 END, art = CASE WHEN ?4 = '' THEN art ELSE ?4 END, ms = CASE WHEN ?5 = 0 THEN ms ELSE ?5 END WHERE id = ?6",
+                [t(s.title), t(s.artist), t(s.album), t(s.art), u(s.ms), n(id)])?
+        }
+        return id
+    }
+    d.run("INSERT INTO song(uri, title, artist, album, art, ms) VALUES(?, ?, ?, ?, ?, ?)", [t(s.uri), t(s.title), t(s.artist), t(s.album), t(s.art), u(s.ms)])?
+    d.db.last_insert_rowid()
+}
+fn Diary.card(mut d: Diary, c: strum.Card) needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.run("INSERT INTO card(uri, id, title, sub, art, album) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(uri) DO UPDATE SET title = excluded.title, sub = excluded.sub, art = excluded.art",
+        [t(c.uri), t(c.id), t(c.title), t(c.sub), t(c.art), n(if c.is_album { 1 } else { 0 })])?
+}
+
+// --- Writing ---
+
+/// Whether `ms` of a song is a real play: half a minute, or half of a short song.
+pub fn is_real(ms: u64, length: u64) -> bool { ms >= 30000 || (length > 0 && ms * 2 >= length) }
+
+fn Diary.heard(mut d: Diary, s: strum.Song, ms: u64, hop: bool, from: Option<strum.Card>, w: When) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let id = d.song(s)?
+    let real = is_real(ms, s.ms)
+    if d.rows("SELECT 1 FROM play WHERE song = ? AND at = ?", [n(id), n(w.ms)])?.len() > 0 { return }
+    d.run("INSERT INTO play(at, song, ms, real, day, old) VALUES(?, ?, ?, ?, ?, 0)", [n(w.ms), n(id), u(ms), n(if real { 1 } else { 0 }), n(w.day())])?
+    if real {
+        d.run("UPDATE song SET plays = plays + 1, run = 0, time = time + ?1, first = CASE WHEN first = 0 OR first > ?2 THEN ?2 ELSE first END, last = max(last, ?2), heat = heat + ?3, hot = hot + ?4 WHERE id = ?5",
+            [u(ms), n(w.ms), f(worth(w.ms, MONTH)), f(worth(w.ms, WEEK)), n(id)])?
+        // Two songs one after the other go together, if no more than a short break came between them.
+        if d.last != 0 && d.last != id && w.ms - d.last_at < ms.to_i64() + 1200000 {
+            for (a, b) in [(d.last, id), (id, d.last)] { d.run("INSERT INTO kin(a, b, n) VALUES(?, ?, 1) ON CONFLICT(a, b) DO UPDATE SET n = n + 1", [n(a), n(b)])? }
+        }
+        d.last = id
+        d.last_at = w.ms
+        if from is .Some(c) { d.used(c, 1.0, w)? }
+    } else if hop {
+        d.run("UPDATE song SET skips = skips + 1, run = run + 1, time = time + ? WHERE id = ?", [u(ms), n(id)])?
+    } else { d.run("UPDATE song SET time = time + ? WHERE id = ?", [u(ms), n(id)])? }
+    d.run("INSERT INTO day(day, ms, plays) VALUES(?, ?, ?) ON CONFLICT(day) DO UPDATE SET ms = ms + excluded.ms, plays = plays + excluded.plays", [n(w.day()), u(ms), n(if real { 1 } else { 0 })])?
+}
+/// A list was used: by so much, at this time of day and week.
+fn Diary.used(mut d: Diary, c: strum.Card, much: f64, w: When) needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.card(c)?
+    let heat = worth(w.ms, MONTH) * much
+    d.run("UPDATE card SET uses = uses + 1, heat = heat + ? WHERE uri = ?", [f(heat), t(c.uri)])?
+    d.run("INSERT INTO habit(uri, slot, heat) VALUES(?, ?, ?) ON CONFLICT(uri, slot) DO UPDATE SET heat = heat + excluded.heat", [t(c.uri), n(w.slot()), f(heat)])?
+}
+fn Diary.keep(mut d: Diary, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.run("INSERT INTO kept(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value", [t(key), t(value)])?
+}
+fn Diary.kept(mut d: Diary, key: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = d.rows("SELECT value FROM kept WHERE key = ?", [t(key)])?
+    if r.len() > 0 { text(r, 0, 0) } else { "" }
+}
+
+/// Writes a note down, or answers it into `out`. All of it or none of it lands in the file.
+pub fn Diary.take(mut d: Diary, note: strum.Note, w: When, mut out: Vec<strum.Told>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = d.db.exec("BEGIN")?
+    let whole_note = false
+    defer { if !whole_note && d.db.is_in_transaction() { try { let _ = d.db.exec("ROLLBACK")? } catch { _ => () } } }
+    d.write(note, w, mut out)?
+    let _ = d.db.exec("COMMIT")?
+    whole_note = true
+}
+
+priv fn Diary.write(mut d: Diary, note: strum.Note, w: When, mut out: Vec<strum.Told>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match note {
+        .Heard { song, ms, hop, from } => {
+            d.heard(song, ms, hop, from, w)?
+            for x in d.facts([song.uri.clone()], w)? { if hop { out.push(.Left(song.clone(), x.clone())) }; out.push(.Facts([x.clone()])) }
+        }
+        .Used(card) => d.used(card, 0.5, w)?
+        .Speaker(name) => d.run("INSERT INTO speaker(name, uses, heat) VALUES(?, 1, ?) ON CONFLICT(name) DO UPDATE SET uses = uses + 1, heat = heat + excluded.heat", [t(name), f(worth(w.ms, MONTH))])?
+        .Pin(card, on) => { d.card(card)?; d.run("UPDATE card SET pin = ? WHERE uri = ?", [n(if on { w.ms } else { 0 }), t(card.uri)])?; out.push(d.front(w)?) }
+        .Never(song, on) => { let id = d.song(song)?; d.run("UPDATE song SET never = ?, run = 0 WHERE id = ?", [n(if on { 1 } else { 0 }), n(id)])?; out.push(.Facts(d.facts([song.uri.clone()], w)?)) }
+        .Start(song, ms) => { let id = d.song(song)?; d.run("UPDATE song SET start = ? WHERE id = ?", [u(ms), n(id)])?; out.push(.Facts(d.facts([song.uri.clone()], w)?)) }
+        .Now { moment } => {
+            d.keep("moment", std.json.encode(moment))?
+            d.keep("place", "${moment.ms}")?
+            d.keep("from", if moment.from is .Some(c) { c.uri.clone() } else { "" })?
+            if moment.from is .Some(c) { if moment.song is .Some(s) {
+                d.card(c)?
+                d.run("UPDATE card SET at = ?, at_ms = ? WHERE uri = ?", [t(std.json.encode(s)), u(moment.ms), t(c.uri)])?
+            } }
+        }
+        .Place(ms) => {
+            d.keep("place", "${ms}")?
+            // The song in the last moment is still the one that's on.
+            d.run("UPDATE card SET at_ms = ? WHERE uri = (SELECT value FROM kept WHERE key = 'from')", [u(ms)])?
+        }
+        .Known(song) => { let _ = d.song(song)? }
+        .Shelves(x) => d.keep("shelves", std.json.encode(x))?
+        .Library(songs) => {
+            d.run("UPDATE song SET saved = 0 WHERE saved > 0", [])?
+            for i in 0..songs.len() { let id = d.song(songs[i])?; d.run("UPDATE song SET saved = ? WHERE id = ?", [u(i + 1), n(id)])? }
+            out.push(d.front(w)?)
+        }
+        .Save(song, on) => {
+            let id = d.song(song)?
+            // The newest saved comes first.
+            if on { d.run("UPDATE song SET saved = saved + 1 WHERE saved > 0", [])? }
+            d.run("UPDATE song SET saved = ? WHERE id = ?", [n(if on { 1 } else { 0 }), n(id)])?
+        }
+        .List(card, songs) => {
+            d.card(card)?
+            d.run("DELETE FROM list WHERE card = ?", [t(card.uri)])?
+            for i in 0..songs.len() { let id = d.song(songs[i])?; d.run("INSERT INTO list(card, n, song) VALUES(?, ?, ?)", [t(card.uri), u(i), n(id)])? }
+            d.run("UPDATE card SET mark = ? WHERE uri = ?", [t(card.mark), t(card.uri)])?
+        }
+        .Saver(on) => d.keep("saver", if on { "1" } else { "" })?
+        .Import => {}
+        .Erase => {
+            for x in ["play", "day", "kin", "habit", "speaker"] { let _ = d.db.exec("DELETE FROM ${x}")? }
+            let _ = d.db.exec("UPDATE song SET plays = 0, skips = 0, run = 0, time = 0, first = 0, last = 0, heat = 0, hot = 0")?
+            let _ = d.db.exec("UPDATE card SET uses = 0, heat = 0")?
+            d.last = 0
+            out.push(d.front(w)?)
+        }
+        .Leave => {
+            let _ = d.db.exec("DELETE FROM list; DELETE FROM kept WHERE key IN ('moment', 'shelves')")?
+            let _ = d.db.exec("UPDATE song SET saved = 0")?
+        }
+        .Begin => {
+            let moment = moment_from(d.kept("moment")?)
+            if moment is .Some(m) { let x = m.clone(); x.ms = std.num.parse_u64(d.kept("place")?) ?? m.ms; moment = .Some(x) }
+            let shelves = shelves_from(d.kept("shelves")?)
+            out.push(.Begin { moment, shelves, saved: d.songs("song WHERE saved > 0 ORDER BY saved", [])?, saver: d.kept("saver")? == "1" })
+            out.push(d.front(w)?)
+        }
+        .Front => out.push(d.front(w)?)
+        .Facts(uris) => out.push(.Facts(d.facts(uris, w)?))
+        .Find(no, words) => { let (a, b) = d.find(words)?; out.push(.Found(no, a, b)) }
+        .Page(card) => {
+            let r = d.rows("SELECT at, at_ms, pin, mark FROM card WHERE uri = ?", [t(card.uri)])?
+            out.push(.Page { uri: card.uri.clone(), songs: d.inside(card.uri, w)?, left: left_at(r, 0, 0), pinned: whole(r, 0, 2) != 0, mark: text(r, 0, 3) })
+        }
+        .About(song) => {
+            let kin = d.songs("kin JOIN song ON song.id = kin.b WHERE kin.a = (SELECT id FROM song WHERE uri = ?) AND song.never = 0 ORDER BY kin.n DESC, song.heat DESC LIMIT 12", [t(song.uri)])?
+            let all = d.facts([song.uri.clone()], w)?
+            out.push(.About(strum.About { song: song.clone(), fact: if all.len() > 0 { all[0].clone() } else { strum.Fact { uri: song.uri.clone() } }, kin }))
+        }
+        .Stats(span) => out.push(.Stats(d.stats(span, w)?))
+    }
+}
+
+// --- Answering ---
+
+priv fn moment_from(s: str) -> Option<strum.Moment> { try { .Some(std.json.decode<strum.Moment>(s)?) } catch { std.json.Bad { .. } => .None } }
+priv fn shelves_from(s: str) -> Option<strum.Shelves> { try { .Some(std.json.decode<strum.Shelves>(s)?) } catch { std.json.Bad { .. } => .None } }
+
+fn left_at(r: bsqlite.RowSet, i: u64, c: u64) -> Option<strum.Left> {
+    if r.len() <= i || text(r, i, c).is_empty() { return .None }
+    let song = try { std.json.decode<strum.Song>(text(r, i, c))? } catch { std.json.Bad { .. } => return .None }
+    .Some(strum.Left { song, ms: count(r, i, c + 1) })
+}
+
+fn Diary.facts(mut d: Diary, uris: Vec<str>, w: When) -> Vec<strum.Fact> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<strum.Fact> = []
+    let now = worth(w.ms, MONTH)
+    for x in uris {
+        let r = d.rows("SELECT plays, skips, run, time, first, last, heat, start, never FROM song WHERE uri = ?", [t(x)])?
+        if r.len() == 0 { out.push(strum.Fact { uri: x.clone() }); continue }
+        out.push(strum.Fact { uri: x.clone(), plays: count(r, 0, 0), skips: count(r, 0, 1), run: count(r, 0, 2), ms: count(r, 0, 3), first: whole(r, 0, 4), last: whole(r, 0, 5), score: real(r, 0, 6) / now, start: count(r, 0, 7), never: whole(r, 0, 8) != 0 })
+    }
+    out
+}
+
+/// The songs in a list: one Strum makes, or one kept from Spotify.
+fn Diary.inside(mut d: Diary, uri: str, w: When) -> Vec<strum.Song> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let day = 86400000
+    match uri {
+        x if x == strum.SAVED => d.songs("song WHERE saved > 0 ORDER BY saved", [])?
+        "strum:hot" => d.songs("song WHERE hot > ? AND never = 0 AND plays > 1 ORDER BY hot DESC LIMIT 50", [f(worth(w.ms, WEEK) * 1.2)])?
+        "strum:most" => d.songs("song WHERE heat > 0 AND never = 0 ORDER BY heat DESC LIMIT 100", [])?
+        "strum:lost" => d.songs("song WHERE plays >= 5 AND last < ? AND never = 0 ORDER BY plays DESC LIMIT 100", [n(w.ms - 60 * day)])?
+        "strum:day" => {
+            let marks = ""
+            let args: Vec<bsqlite.OwnedVal> = []
+            for x in anniversaries(w.day()) { marks = if marks.is_empty() { "?" } else { "${marks}, ?" }; args.push(n(x)) }
+            d.songs("play JOIN song ON song.id = play.song WHERE play.day IN (${marks}) AND play.real = 1 AND song.never = 0 GROUP BY song.id ORDER BY max(play.day) DESC, count(*) DESC LIMIT 100", args)?
+        }
+        "strum:new" => d.songs("song WHERE saved > 0 AND plays = 0 AND never = 0 ORDER BY saved LIMIT 200", [])?
+        "strum:rare" => d.songs("song WHERE saved > 0 AND plays BETWEEN 1 AND 2 AND last < ? AND never = 0 ORDER BY last LIMIT 100", [n(w.ms - 21 * day)])?
+        _ => d.songs("list JOIN song ON song.id = list.song WHERE list.card = ? ORDER BY list.n", [t(uri)])?
+    }
+}
+/// A month ago today, and the same day in each year back to when there could be any.
+fn anniversaries(today: i64) -> Vec<i64> {
+    let c = std.time.civil_from_days(today)
+    let out: Vec<i64> = [today - 30]
+    for back in 1..18i32 { if move (try { Option<std.time.Date>.Some(std.time.date(c.year - back, c.month, c.day)?) } catch { std.Malformed { .. } => .None }) is .Some(x) { out.push(std.time.days_from_civil(x)) } }
+    out
+}
+
+/// What fits now: how much a list is used at all, and more so at this time of day, on such days.
+fn Diary.front(mut d: Diary, w: When) -> strum.Told needs { std.sys.Fs } fails { bsqlite.Error } {
+    let now = worth(w.ms, MONTH)
+    let slot = w.slot()
+    let r = d.rows("SELECT ${CARD}, heat, pin, at, at_ms, uses FROM card WHERE pin > 0 OR uses > 0 ORDER BY pin = 0, pin, heat DESC LIMIT 60", [])?
+    let habits: Map<str, f64> = Map.new()
+    let h = d.rows("SELECT uri, sum(CASE slot WHEN ?1 THEN heat * 4.0 ELSE heat END) FROM habit WHERE slot IN (?1, ?2) GROUP BY uri", [n(slot), n((slot + 4) % 8)])?
+    for i in 0..h.len() { habits.put(text(h, i, 0), real(h, i, 1)) }
+    let ranked: Vec<(f64, u64)> = []
+    let uses: Vec<strum.Use> = []
+    for i in 0..r.len() {
+        let pin = count(r, i, 7)
+        // Pinned ones come first, in the order they were pinned.
+        let score = if pin > 0 { 1e12 - i.to_f64() } else { (real(r, i, 6) + (habits.get(text(r, i, 0)) ?? 0.0)) / now }
+        ranked.push((score, i))
+        uses.push(strum.Use { key: text(r, i, 0), uses: count(r, i, 10), score: real(r, i, 6) / now })
+    }
+    ranked.sort_by { a, b => let (x, _) = a; let (y, _) = b; if x > y { .Less } else if x < y { .Greater } else { .Equal } }
+    let picks: Vec<strum.Pick> = []
+    for (_, i) in ranked { if picks.len() < 8 { picks.push(strum.Pick { card: card_at(r, i), pinned: whole(r, i, 7) != 0, left: left_at(r, i, 8) }) } }
+    let smart: Vec<strum.Card> = []
+    for (uri, _, _) in strum.LISTS {
+        let songs = d.inside(uri, w)?
+        if songs.len() < 3 { continue }
+        let c = strum.smart_card(uri)
+        c.art = songs[0].art.clone()
+        smart.push(c)
+    }
+    let s = d.rows("SELECT name, uses, heat FROM speaker ORDER BY heat DESC", [])?
+    let speakers: Vec<strum.Use> = []
+    for i in 0..s.len() { speakers.push(strum.Use { key: text(s, i, 0), uses: count(s, i, 1), score: real(s, i, 2) / now }) }
+    let today = d.rows("SELECT ms FROM day WHERE day = ?", [n(w.day())])?
+    .Front { picks, smart, uses, speakers, today: if today.len() > 0 { count(today, 0, 0) } else { 0 } }
+}
+
+/// Songs and lists already known that have every one of `words` in them, those played most first.
+fn Diary.find(mut d: Diary, words: str) -> (Vec<strum.Song>, Vec<strum.Card>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (where_song, where_card) = ("", "")
+    let args: Vec<bsqlite.OwnedVal> = []
+    for x in words.trim().split(" ") {
+        if x.is_empty() || args.len() >= 6 { continue }
+        args.push(t("%${x.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"))
+        let k = args.len()
+        where_song = "${where_song} AND (title LIKE ?${k} ESCAPE '\\' OR artist LIKE ?${k} ESCAPE '\\')"
+        where_card = "${where_card} AND (title LIKE ?${k} ESCAPE '\\' OR sub LIKE ?${k} ESCAPE '\\')"
+    }
+    if args.is_empty() { return ([], []) }
+    let songs = d.songs("song WHERE never = 0 AND (plays > 0 OR saved > 0)${where_song} ORDER BY heat DESC, saved LIMIT 6", args)?
+    let r = d.rows("SELECT ${CARD} FROM card WHERE uses > 0${where_card} ORDER BY heat DESC LIMIT 4", args)?
+    let cards: Vec<strum.Card> = []
+    for i in 0..r.len() { cards.push(card_at(r, i)) }
+    (songs, cards)
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn Diary.stats(mut d: Diary, span: strum.Span, w: When) -> strum.Stats needs { std.sys.Fs } fails { bsqlite.Error } {
+    let today = w.day()
+    let from = match span { .Week => today - 6, .Month => today - 29, .Year => today - 364, .Ever => -1000000 }
+    let sums = d.rows("SELECT coalesce(sum(ms), 0), coalesce(sum(plays), 0), coalesce(min(day), 0) FROM day WHERE day >= ?", [n(from)])?
+    let songs: Vec<strum.Tops> = []
+    let artists: Vec<strum.Use> = []
+    if span is .Ever {
+        // The running totals have this already.
+        let r = d.rows("SELECT ${SONG}, plays, time FROM song WHERE plays > 0 ORDER BY plays DESC, time DESC LIMIT 20", [])?
+        for i in 0..r.len() { songs.push(strum.Tops { song: song_at(r, i), plays: count(r, i, 6), ms: count(r, i, 7) }) }
+        let a = d.rows("SELECT artist, sum(plays), sum(time) FROM song WHERE plays > 0 GROUP BY artist ORDER BY 3 DESC LIMIT 10", [])?
+        for i in 0..a.len() { artists.push(strum.Use { key: text(a, i, 0), uses: count(a, i, 1), score: real(a, i, 2) }) }
+    } else {
+        let r = d.rows("SELECT ${SONG}, sum(play.real), sum(play.ms) FROM play JOIN song ON song.id = play.song WHERE play.day >= ? GROUP BY song.id HAVING sum(play.real) > 0 ORDER BY 7 DESC, 8 DESC LIMIT 20", [n(from)])?
+        for i in 0..r.len() { songs.push(strum.Tops { song: song_at(r, i), plays: count(r, i, 6), ms: count(r, i, 7) }) }
+        let a = d.rows("SELECT song.artist, sum(play.real), sum(play.ms) FROM play JOIN song ON song.id = play.song WHERE play.day >= ? GROUP BY song.artist HAVING sum(play.real) > 0 ORDER BY 3 DESC LIMIT 10", [n(from)])?
+        for i in 0..a.len() { artists.push(strum.Use { key: text(a, i, 0), uses: count(a, i, 1), score: real(a, i, 2) }) }
+    }
+    // Whole weeks, Monday first, ending with this one.
+    let first = today - (today + 3) % 7 - 51 * 7
+    let days: Vec<u64> = []
+    for _ in first..today + 1 { days.push(0) }
+    let r = d.rows("SELECT day, ms FROM day WHERE day >= ?", [n(first)])?
+    for i in 0..r.len() { let k = whole(r, i, 0) - first; if k >= 0 && k < days.len().to_i64() { days[k.to_u64()] = count(r, i, 1) } }
+    let c = std.time.civil_from_days(whole(sums, 0, 2))
+    let since = if count(sums, 0, 1) == 0 { "" } else { "since ${MONTHS[c.month.to_u64() - 1]} ${c.year}" }
+    strum.Stats { span, ms: count(sums, 0, 0), plays: count(sums, 0, 1), songs, artists, days, since }
+}

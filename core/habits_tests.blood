@@ -1,0 +1,317 @@
+/// Counting, going on, shuffling, skipping and stopping, told as the screen and the diary would tell it.
+namespace strum
+
+const SEC: u64 = 1_000_000_000
+priv fn a_song(n: u64) -> Song { Song { uri: "spotify:track:${n}", title: "S${n}", artist: "A${n % 3}", ms: 200_000 } }
+priv fn several(n: u64) -> Vec<Song> { let l: Vec<Song> = []; for i in 0..n { l.push(a_song(i)) }; l }
+priv fn mix() -> Card { Card { uri: "spotify:playlist:p", id: "p", title: "Mix", mark: "1" } }
+priv fn does(mut s: State, move m: Msg) -> ui.Cmds<Msg> { let c = ui.Cmds.new<Msg>(); update(mut s, move m, mut c); move c }
+priv fn learns(mut s: State, move t: Told) { s.heard.push(.Told(move t)); let _ = does(mut s, .Wake) }
+priv fn wait(mut s: State, sec: u64) { for _ in 0..sec { s.now_ns += SEC; let _ = does(mut s, .Second) } }
+/// Listening on another speaker, so that every tap turns into a web request and nothing waits for Soloist.
+priv fn at_home() -> State {
+    let s = State { now_ns: 5 * SEC, here: false, speaker: "Kitchen", top: several(8) }
+    s.with_diary()
+    s
+}
+priv fn notes(mut s: State) -> str {
+    let o = ""
+    for x in std.mem.take(mut s.orders) {
+        if x is .Note(n) {
+            let w = match n {
+                .Heard { song, ms, hop, from } => "${song.title} ${ms / 1000}s${if hop { " left" } else { "" }}${if from is .Some(c) { " in ${c.title}" } else { "" }}; "
+                .Used(c) => "used ${c.title}; "
+                .Place(ms) => "at ${ms / 1000}s; "
+                .Never(x, on) => "never ${x.title} ${on}; "
+                .Start(x, ms) => "start ${x.title} ${ms / 1000}s; "
+                .Speaker(n) => "speaker ${n}; "
+                .Find(_, q) => "find ${q}; "
+                .Library(l) => "library ${l.len()}; "
+                .List(c, l) => "list ${c.title} ${l.len()}; "
+                _ => ""
+            }
+            o = "${o}${w}"
+        }
+    }
+    o.trim().clone()
+}
+priv fn wanted(mut s: State) -> str {
+    let o = ""
+    for a in std.mem.take(mut s.asks) { if a.want is .Told(c) { o = "${c.path} ${c.body}".trim().clone() } }
+    o
+}
+priv fn order(l: Vec<Song>) -> str { let o = ""; for x in l { o = "${o}${x.title} " }; o }
+priv fn now(s: State) -> str { if s.song is .Some(x) { x.title.clone() } else { "" } }
+
+test "listening is counted by the clock, and pauses aren't" {
+    let s = at_home()
+    let _ = does(mut s, .Play(.Top, 0))
+    wait(mut s, 20)
+    let _ = does(mut s, .Toggle)
+    wait(mut s, 100)
+    let _ = does(mut s, .Toggle)
+    wait(mut s, 15)
+    let _ = notes(mut s)
+    let _ = does(mut s, .Next)
+    assert notes(mut s) == "S0 35s left;"
+    // Nearly to the end isn't leaving it.
+    s.base_ms = 190_000
+    s.at_ns = s.now_ns
+    wait(mut s, 5)
+    let _ = does(mut s, .Next)
+    assert notes(mut s) == "S1 5s;"
+    // One that only flashed by is no news, and closing Strum tells of the last.
+    let _ = does(mut s, .Next)
+    wait(mut s, 3)
+    s.last_words()
+    assert notes(mut s) == "S3 3s;"
+}
+
+test "a song on repeat is heard each time" {
+    let s = at_home()
+    let _ = does(mut s, .Play(.Top, 0))
+    s.repeat = .Track
+    wait(mut s, 450)
+    s.last_words()
+    let n = notes(mut s)
+    assert n.split("S0 200s;").len() == 3 && n.contains("S0 50s;")
+}
+
+test "how far it has got is written down now and then, and when it's paused" {
+    let s = at_home()
+    let _ = does(mut s, .Play(.Top, 0))
+    let _ = notes(mut s)
+    wait(mut s, 65)
+    assert notes(mut s) == "at 30s; at 60s;"
+    let _ = does(mut s, .Toggle)
+    assert notes(mut s) == "at 65s;"
+}
+
+test "a song never wanted is passed over, unless it's asked for" {
+    let s = at_home()
+    let _ = does(mut s, .Play(.Top, 0))
+    learns(mut s, .Facts([Fact { uri: a_song(1).uri, never: true }, Fact { uri: a_song(2).uri, never: true }]))
+    wait(mut s, 10)
+    let _ = does(mut s, .Next)
+    assert now(s) == "S3"
+    assert !notes(mut s).contains("S1")
+    let _ = does(mut s, .Play(.Top, 1))
+    assert now(s) == "S1"
+}
+
+test "after three times left early, Strum offers to skip it from now on" {
+    let s = at_home()
+    learns(mut s, .Left(a_song(4), Fact { uri: a_song(4).uri, run: 2 }))
+    assert s.toast.is_empty()
+    learns(mut s, .Left(a_song(4), Fact { uri: a_song(4).uri, run: 3 }))
+    assert s.toast == "Skipped S4 3 times" && act_word(s.mine.act) == "Always skip"
+    let _ = does(mut s, .Act)
+    assert notes(mut s) == "never S4 true;" && s.fact(a_song(4).uri).never
+}
+
+test "a song starts where it was told to" {
+    let s = at_home()
+    learns(mut s, .Facts([Fact { uri: a_song(0).uri, start: 42_000 }]))
+    let _ = does(mut s, .Play(.Top, 0))
+    wait(mut s, 1)
+    assert s.position() >= 42_000 && wanted(mut s) == "/me/player/seek?position_ms=42000"
+    // Going back to the beginning by hand is respected.
+    let _ = does(mut s, .Seek(0.0))
+    wait(mut s, 2)
+    assert s.position() == 2000
+    let _ = does(mut s, .AboutNow)
+    let _ = does(mut s, .StartHere)
+    assert notes(mut s).ends_with("start S0 2s;")
+}
+
+test "starting something else can be undone" {
+    let s = at_home()
+    let _ = does(mut s, .Play(.Top, 2))
+    let _ = does(mut s, .RowDrop(.Top, 7, 200.0))
+    wait(mut s, 12)
+    let _ = does(mut s, .Play(.Top, 5))
+    assert now(s) == "S5" && act_word(s.mine.act) == "Undo"
+    let _ = wanted(mut s)
+    let _ = does(mut s, .Act)
+    assert now(s) == "S2" && order(s.queue) == "S7 S3 S4 S5 S6 S7 " && s.picked == 1 && s.playing
+    let a = wanted(mut s)
+    assert a.contains("\"position_ms\":12000") && a.contains("spotify:track:2\",\"spotify:track:7")
+    // Nothing worth mentioning is lost a moment later.
+    let t = at_home()
+    let _ = does(mut t, .Play(.Top, 2))
+    wait(mut t, 2)
+    let _ = does(mut t, .Play(.Top, 5))
+    assert t.mine.act is .None
+}
+
+test "everything is there again after a restart, and goes on within its list" {
+    let s = at_home()
+    let m = Moment { song: .Some(a_song(2)), ms: 83_000, queue: [a_song(3), a_song(4)], picked: 0, list: several(5), context: "spotify:playlist:p", from: .Some(mix()), shuffle: false }
+    learns(mut s, .Begin { moment: .Some(m), shelves: .Some(Shelves { recent: several(3), top: [], mixes: [mix()], albums: [], total: 0 }), saved: several(2), saver: true })
+    assert now(s) == "S2" && !s.playing && s.position() == 83_000 && order(s.past) == "S0 S1 "
+    assert s.recent.len() == 3 && s.mixes.len() == 1 && s.saved.len() == 2 && s.mine.saver
+    // Over there something else may be playing: only here is it a fresh start.
+    s.here = true
+    s.deck = .Ready
+    s.me = "me"
+    let _ = does(mut s, .Toggle)
+    assert wanted(mut s) == r#"/me/player/play?device_id=me {"context_uri":"spotify:playlist:p","offset":{"uri":"spotify:track:2"},"position_ms":83000}"#
+}
+
+test "a pick goes on where it was left, or with the next song when that was over" {
+    let s = at_home()
+    learns(mut s, .Front { picks: [Pick { card: mix() }], smart: [], uses: [], speakers: [], today: 0 })
+    let _ = does(mut s, .Go(0))
+    learns(mut s, .Page { uri: mix().uri, songs: several(5), left: .Some(Left { song: a_song(3), ms: 61_000 }), pinned: false, mark: "1" })
+    assert now(s) == "S3" && s.position() == 61_000 && wanted(mut s).contains("\"position_ms\":61000")
+    let _ = does(mut s, .Go(0))
+    learns(mut s, .Page { uri: mix().uri, songs: several(5), left: .Some(Left { song: a_song(3), ms: 195_000 }), pinned: false, mark: "1" })
+    assert now(s) == "S4" && s.position() == 0
+    // One whose songs aren't kept is Spotify's to play.
+    let _ = does(mut s, .Go(0))
+    learns(mut s, .Page { uri: mix().uri, songs: [], left: .None, pinned: false, mark: "" })
+    assert wanted(mut s).contains(r#"{"context_uri":"spotify:playlist:p"}"#)
+}
+
+test "a list kept here is only fetched again when it has changed" {
+    let s = at_home()
+    s.mixes = [mix()]
+    let _ = does(mut s, .Open(.Mixes, 0))
+    assert pages(s) == ""
+    learns(mut s, .Page { uri: mix().uri, songs: several(5), left: .None, pinned: true, mark: "1" })
+    if s.page is .Some(p) { assert !p.loading && p.pinned && p.songs.len() == 5 } else { assert false }
+    assert pages(s) == ""
+    s.mixes[0].mark = "2"
+    let _ = does(mut s, .Back)
+    let _ = does(mut s, .Open(.Mixes, 0))
+    learns(mut s, .Page { uri: mix().uri, songs: several(5), left: .None, pinned: true, mark: "1" })
+    assert pages(s) == "/playlists/p/items?limit=50&offset=0"
+    let _ = notes(mut s)
+    s.inbox.push(Reply { want: .Page(mix().uri, 0), status: 200, body: r#"{"items":[{"item":{"uri":"spotify:track:9","name":"New"}}]}"# })
+    let _ = does(mut s, .Wake)
+    if s.page is .Some(p) { assert order(p.songs) == "New " } else { assert false }
+    assert notes(mut s) == "list Mix 1;"
+}
+
+priv fn page_of(from: u64, n: u64, total: u64) -> str {
+    let o = ""
+    for i in from..from + n { o = "${o}${if o.is_empty() { "" } else { "," }}{\"track\":{\"uri\":\"spotify:track:${i}\",\"name\":\"S${i}\"}}" }
+    "{\"items\":[${o}],\"total\":${total}}"
+}
+test "the whole library is fetched once, and again only after a change" {
+    let s = at_home()
+    s.asks = []
+    let _ = notes(mut s)
+    s.inbox.push(Reply { want: .Saved(0), status: 200, body: page_of(0, 50, 70) })
+    let _ = does(mut s, .Wake)
+    assert s.saved.len() == 50 && s.asks[s.asks.len() - 1].call.path.ends_with("offset=50")
+    s.inbox.push(Reply { want: .Saved(50), status: 200, body: page_of(50, 20, 70) })
+    let _ = does(mut s, .Wake)
+    assert s.saved.len() == 70 && notes(mut s) == "library 70;"
+    s.asks = []
+    s.inbox.push(Reply { want: .Saved(0), status: 200, body: page_of(0, 50, 70) })
+    let _ = does(mut s, .Wake)
+    assert s.asks.is_empty() && notes(mut s) == ""
+    let _ = does(mut s, .More)
+    assert s.mine.saved_shown == 120 && s.asks.is_empty()
+}
+
+test "the sleep timer turns the music down, stops it, and leaves the volume as it was" {
+    let s = State { now_ns: 5 * SEC, deck: .Ready, me: "me", top: several(8), volume: 0.8 }
+    let _ = does(mut s, .Play(.Top, 0))
+    s.loaded = true
+    s.starting = false
+    s.waiting = false
+    let _ = does(mut s, .SleepIn(1))
+    assert s.sleep_word() == "2 min" || s.sleep_word() == "1 min"
+    wait(mut s, 48)
+    assert s.volume > 0.79 && s.playing
+    wait(mut s, 8)
+    assert s.volume < 0.5 && s.playing
+    wait(mut s, 5)
+    assert !s.playing && s.volume > 0.79 && s.mine.sleep is .Off
+    let _ = does(mut s, .Toggle)
+    wait(mut s, 30)
+    assert s.playing
+}
+
+test "stopping after this song waits for it to end by itself" {
+    let s = at_home()
+    let _ = does(mut s, .Play(.Top, 0))
+    let _ = does(mut s, .SleepSong)
+    wait(mut s, 5)
+    let _ = does(mut s, .Next)
+    assert s.playing
+    wait(mut s, 5)
+    // Spotify says another is on.
+    s.settling = false
+    s.inbox.push(Reply { want: .Player, status: 200, body: r#"{"is_playing":true,"item":{"uri":"spotify:track:77","name":"Next","duration_ms":9000}}"# })
+    let _ = does(mut s, .Wake)
+    assert !s.playing && s.toast == "Good night"
+}
+
+test "shuffling keeps an artist's songs apart, loses none, and leaves out the unwanted" {
+    let songs: Vec<Song> = []
+    for i in 0..60u64 { let x = a_song(i); x.artist = "A${i % 4}"; songs.push(x) }
+    let facts: Map<str, Fact> = Map.new()
+    facts.put(a_song(7).uri.clone(), Fact { uri: a_song(7).uri, never: true })
+    for seed in [1u64, 99, 123456789] {
+        let out = mixed(songs, facts, .Even, seed)
+        assert out.len() == 59
+        let seen: Map<str, bool> = Map.new()
+        let side = 0u64
+        for i in 0..out.len() { seen.put(out[i].uri.clone(), true); if i > 0 && out[i].artist == out[i - 1].artist { side += 1 } }
+        assert seen.len() == 59 && !seen.contains(a_song(7).uri) && side <= 3
+    }
+    // The loved come early in one, late in the other.
+    for i in 0..10u64 { facts.put(a_song(i + 10).uri.clone(), Fact { uri: a_song(i + 10).uri, plays: 30, score: 8.0 }) }
+    assert place_of_loved(mixed(songs, facts, .Loved, 5)) < 15
+    assert place_of_loved(mixed(songs, facts, .Rare, 5)) > 40
+}
+
+test "what's found here comes first and isn't shown twice" {
+    let s = at_home()
+    let _ = notes(mut s)
+    let _ = does(mut s, .Query("s"))
+    assert notes(mut s) == "find s;"
+    learns(mut s, .Found(s.query_no, [a_song(1)], []))
+    assert order(s.mine.near) == "S1 "
+    s.inbox.push(Reply { want: .Search(s.query_no), status: 200, body: r#"{"tracks":{"items":[{"uri":"spotify:track:1","name":"S1"},{"uri":"spotify:track:5","name":"S5"}]}}"# })
+    let _ = does(mut s, .Wake)
+    assert order(s.found) == "S5 "
+    // An answer to what was typed before is too late.
+    let _ = does(mut s, .Query("sx"))
+    learns(mut s, .Found(s.query_no - 1, [a_song(3)], []))
+    assert order(s.mine.near) == "S1 "
+}
+
+test "the library and the speakers go by use" {
+    let s = at_home()
+    s.albums = [Card { uri: "a", title: "Zebra", no: 0 }, Card { uri: "b", title: "apple", no: 1 }, Card { uri: "c", title: "Mango", no: 2 }]
+    learns(mut s, .Front { picks: [], smart: [], uses: [Use { key: "c", uses: 4, score: 3.0 }], speakers: [Use { key: "Bedroom", uses: 5, score: 4.0 }], today: 0 })
+    assert album_order(s) == "cab"
+    let _ = does(mut s, .Sort(.Name))
+    assert album_order(s) == "bca"
+    let _ = does(mut s, .Sort(.Own))
+    assert album_order(s) == "abc"
+    s.inbox.push(Reply { want: .Speakers, status: 200, body: r#"{"devices":[{"id":"1","name":"Attic"},{"id":"2","name":"Bedroom"}]}"# })
+    let _ = does(mut s, .Wake)
+    assert s.speakers[0].name == HERE && s.speakers[1].name == "Bedroom" && s.speakers[2].name == "Attic"
+}
+
+test "without a diary Strum works as before" {
+    let s = at_home()
+    s.mixes = [mix()]
+    let _ = does(mut s, .Open(.Mixes, 0))
+    learns(mut s, .Trouble("no room"))
+    assert s.asks.len() == 1
+    s.orders = []
+    let _ = does(mut s, .Play(.Top, 1))
+    assert notes(mut s) == "" && s.orders.is_empty()
+}
+
+priv fn place_of_loved(out: Vec<Song>) -> u64 { let sum = 0u64; for i in 0..out.len() { for k in 10..20u64 { if out[i].title == "S${k}" { sum += i } } }; sum / 10 }
+
+priv fn album_order(s: State) -> str { let o = ""; for c in s.albums { o = "${o}${c.uri}" }; o }
+/// The parts of lists asked for.
+priv fn pages(s: State) -> str { let o = ""; for a in s.asks { if a.want is .Page(_, _) { o = "${o}${a.call.path}" } }; o }

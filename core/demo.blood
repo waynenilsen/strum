@@ -45,7 +45,32 @@ pub fn demo_state() -> State {
     for i in 1..8u64 { s.queue.push(s.top[i].clone()) }
     s.list = s.top.clone()
     s.base_ms = 83_000
+    demo_habits(mut s)
     s
+}
+
+/// What such a listener would have been up to.
+priv fn demo_habits(mut s: State) {
+    let noon = 1_798_142_400_000
+    for i in 0..s.top.len() {
+        let n = (i * 7 + 5) % 13 * 3
+        s.mine.facts.put(s.top[i].uri.clone(), Fact { uri: s.top[i].uri.clone(), plays: n, skips: i % 4, ms: n * s.top[i].ms, first: noon - 250 * 86_400_000, last: noon - (i % 5).to_i64() * 86_400_000, score: n.to_f64() / 6.0 })
+    }
+    for i in 0..6u64 {
+        let card = if i % 3 == 2 { s.albums[i / 3].clone() } else { s.mixes[(i * 5 + 1) % 6].clone() }
+        s.mine.front.push(card.clone())
+        s.mine.picks.push(Pick { card, pinned: i == 0, left: if i == 0 { .Some(Left { song: s.top[4].clone(), ms: 94_000 }) } else { .None } })
+    }
+    for i in 0..LISTS.len() { let (uri, _, _) = LISTS[i]; let c = smart_card(uri); c.art = s.top[(i * 5 + 2) % 12].art.clone(); s.mine.smart.push(c) }
+    let days: Vec<u64> = []
+    for i in 0..51 * 7 + 4u64 { let r = i * 7919 % 101; days.push(if r < 22 { 0 } else { r * r * 1400 }) }
+    let songs: Vec<Tops> = []
+    for i in 0..10u64 { let x = s.top[(i * 5) % 12].clone(); s.mine.tops.push(x.clone()); songs.push(Tops { ms: x.ms * (30 - i * 2), song: x, plays: 30 - i * 2 }) }
+    let artists: Vec<Use> = []
+    for (n, a) in [(41u64, "The Second Moon"), (33, "Marrow & Pine"), (21, "Ode to Static"), (9, "Juniper Vale")] { artists.push(Use { key: a.clone(), uses: n, score: n.to_f64() * 220_000.0 }) }
+    s.mine.stats = .Some(Stats { span: .Month, ms: 104 * 210_000 * 4, plays: 412, songs, artists, days, since: "since March 2019" })
+    for i in 5..10u64 { s.mine.kin.push(s.top[i].clone()) }
+    s.mine.today = 42 * 60_000
 }
 
 const DEMO_INK: [(u32, u32, u32); 10] = [

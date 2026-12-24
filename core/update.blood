@@ -7,12 +7,12 @@ const KEYS: str = "https://developer.spotify.com/dashboard/soloist"
 pub const QUEUE_PT: f32 = 88.0
 pub const SKIP_PT: f32 = 72.0
 
-priv fn ask(mut s: State, move want: Want, move call: strum.wire.Call) {
+fn ask(mut s: State, move want: Want, move call: strum.wire.Call) {
     if !s.demo { s.asks.push(Ask { want, call }) }
 }
 
 /// Sends a player change, and leaves replies out of the way until Spotify has caught up with it.
-priv fn tell(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
+fn tell(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
     ask(mut s, .Told(call.clone()), move call)
     s.settle_no += 1
     s.settling = true
@@ -22,20 +22,21 @@ priv fn tell(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
 pub fn State.say(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = text.clone()
     s.toast_no += 1
+    s.mine.act = .None
     cmds.after(std.time.millis(2200), .ToastDone(s.toast_no))
 }
 
-priv fn hold(mut s: State) {
+fn hold(mut s: State) {
     s.base_ms = s.position()
     s.at_ns = s.now_ns
 }
 /// Leaves news from before a change out of the way, then asks how things stand.
-priv fn quiet(mut s: State, mut cmds: ui.Cmds<Msg>) {
+fn quiet(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.settle_no += 1
     s.settling = true
     cmds.after(std.time.millis(900), .Settle(s.settle_no))
 }
-priv fn tell_deck(mut s: State, move text: str) { if s.deck is .Ready { s.orders.push(.Say(move text)) } }
+fn tell_deck(mut s: State, move text: str) { if s.deck is .Ready { s.orders.push(.Say(move text)) } }
 
 /// Starts music: on the speaker in use, or here once Soloist is ready for it.
 fn start(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
@@ -56,7 +57,11 @@ fn start(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
     tell(mut s, if call.path == "/me/player/play" { strum.wire.on_device(call, s.me) } else { call }, mut cmds)
 }
 /// The song and what follows it, from where it stands.
-priv fn start_over(mut s: State, mut cmds: ui.Cmds<Msg>) { if s.song is .Some(_) { let call = strum.wire.play_at(lineup(s), s.base_ms); start(mut s, call, mut cmds) } }
+fn start_over(mut s: State, mut cmds: ui.Cmds<Msg>) { if s.song is .Some(_) {
+    // Within its list Spotify knows everything that follows, not just what's sent along.
+    let call = if s.context.is_empty() || s.shuffle || s.picked > 0 { strum.wire.play_at(lineup(s), s.base_ms) } else { strum.wire.play_in(s.context, s.lead(), s.base_ms) }
+    start(mut s, call, mut cmds)
+} }
 
 /// Puts `song` on the player's face.
 fn show(mut s: State, song: Song) {
@@ -76,7 +81,7 @@ fn show(mut s: State, song: Song) {
 }
 
 /// Lines up what's left of the list after place `at`, shuffled if need be. Picked songs stay in front.
-priv fn line_up(mut s: State, at: u64) {
+fn line_up(mut s: State, at: u64) {
     let q: Vec<Song> = []
     for i in 0..std.num.min(s.picked, s.queue.len()) { q.push(s.queue[i].clone()) }
     let rest: Vec<Song> = []
@@ -108,7 +113,9 @@ priv fn round_again(mut s: State) {
 pub fn ready(mut s: State, l: List, at: u64) {
     let songs = copy_songs(s.songs(l))
     if at >= songs.len() { return }
-    s.context = if l is .Page && s.page is .Some(p) { p.card.uri.clone() } else { "" }
+    s.context = ""
+    if l is .Page && s.page is .Some(p) { if !is_smart(p.card.uri) { s.context = p.card.uri.clone() } }
+    s.mine.from = if l is .Page && s.page is .Some(p) { .Some(p.card.clone()) } else if l is .Saved { let c = smart_card(SAVED); c.art = songs[at].art.clone(); .Some(c) } else { .None }
     let song = songs[at].clone()
     s.list = songs
     s.past = []
@@ -144,10 +151,14 @@ pub fn State.hear(mut s: State, h: Heard, mut cmds: ui.Cmds<Msg>) {
             s.gate_note = ""
             s.load()
         }
+        .Told(t) => learned(mut s, t, mut cmds)
         .SignedOut(why) => {
             let clean = State { gate: .Start, client: s.client.clone(), gate_note: why.clone(), now_ns: s.now_ns, volume: s.volume, deck: s.deck, query_no: s.query_no + 1, settle_no: s.settle_no + 1, start_no: s.start_no + 1 }
             for k in s.covers.keys() { clean.covers.put(k.clone(), s.covers.get(k) ?? Cover { image: ui.ImageId.none(), tint: ui.Color.from_rgb(0, 1.0) }); clean.sought.put(k.clone(), true) }
+            clean.mine.on = s.mine.on
+            clean.mine.saver = s.mine.saver
             s = clean
+            jot(mut s, .Leave)
         }
         .Failed(why) => {
             s.browser = ""
@@ -157,13 +168,30 @@ pub fn State.hear(mut s: State, h: Heard, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-priv fn copy_songs(from: Vec<Song>) -> Vec<Song> {
+/// Moves on to `ms` into the song.
+fn go_to(mut s: State, ms: u64, mut cmds: ui.Cmds<Msg>) {
+    s.base_ms = ms
+    s.at_ns = s.now_ns
+    if s.demo { return }
+    if s.here { if s.loaded { tell_deck(mut s, deck_seek(ms)); quiet(mut s, mut cmds) } } else { tell(mut s, strum.wire.seek(ms), mut cmds) }
+}
+
+fn play_next(mut s: State, song: Song, mut cmds: ui.Cmds<Msg>) {
+    if s.here { if s.loaded { tell_deck(mut s, deck_add(song.uri)) } } else { ask(mut s, .Nothing, strum.wire.enqueue(song.uri)) }
+    let rest = std.mem.take(mut s.queue)
+    s.queue.push(song.clone())
+    for q in rest { s.queue.push(q.clone()) }
+    s.picked += 1
+    s.say("Playing next: ${song.title}", mut cmds)
+}
+
+fn copy_songs(from: Vec<Song>) -> Vec<Song> {
     let out: Vec<Song> = []
     for x in from { out.push(x.clone()) }
     out
 }
 
-priv fn copy_cards(from: Vec<Card>) -> Vec<Card> {
+fn copy_cards(from: Vec<Card>) -> Vec<Card> {
     let out: Vec<Card> = []
     for x in from { out.push(x.clone()) }
     out
@@ -176,7 +204,13 @@ priv fn play_from(mut s: State, l: List, at: u64, mut cmds: ui.Cmds<Msg>) {
         // Jumping ahead in the queue passes over what's before it.
         for _ in 0..at { let q = std.mem.take(mut s.queue); for i in 1..q.len() { s.queue.push(q[i].clone()) }; if s.picked > 0 { s.picked -= 1 } }
         let _ = advance(mut s)
-    } else { ready(mut s, l, at) }
+    } else {
+        let before = worth_keeping(s)
+        ready(mut s, l, at)
+        if s.mine.from is .Some(c) { jot(mut s, .Used(c.clone())) }
+        if before is .Some(m) { if s.context != m.context || s.context.is_empty() { offer(mut s, "Playing something else", .Undo(m), mut cmds) } }
+    }
+    s.mine.chosen = s.lead()
     s.playing = true
     if s.demo { return }
     // A short way ahead is as good as pressing next that often, and what follows stays as it was.
@@ -185,9 +219,9 @@ priv fn play_from(mut s: State, l: List, at: u64, mut cmds: ui.Cmds<Msg>) {
     let call = if ahead || s.context.is_empty() { strum.wire.play("", lineup(s), s.lead()) } else { strum.wire.play(s.context, [], s.lead()) }
     start(mut s, call, mut cmds)
 }
-priv fn State.lead(s: State) -> str { if s.song is .Some(x) { x.uri.clone() } else { "" } }
+fn State.lead(s: State) -> str { if s.song is .Some(x) { x.uri.clone() } else { "" } }
 /// The song and what follows, as many as Spotify takes at once.
-priv fn lineup(s: State) -> Vec<str> {
+fn lineup(s: State) -> Vec<str> {
     let uris: Vec<str> = []
     if s.song is .Some(x) { uris.push(x.uri.clone()) }
     for x in s.queue { if uris.len() < 100 { uris.push(x.uri.clone()) } }
@@ -195,10 +229,12 @@ priv fn lineup(s: State) -> Vec<str> {
 }
 
 /// Going back restarts the song unless it had only just begun.
-priv fn skip(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
+fn skip(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
     let past = s.position()
     let on = s.here && s.loaded
+    s.mine.chosen = ""
     if ahead {
+        if s.song is .Some(x) { s.mine.tally.hop = past * 100 < x.ms * 85 }
         if !advance(mut s) && !on && s.here { s.say("That was the last song", mut cmds); return }
     } else {
         if past <= 3000 && s.past.len() > 0 {
@@ -212,6 +248,7 @@ priv fn skip(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
             }
             show(mut s, before)
         }
+        s.mine.chosen = s.lead()
         s.base_ms = 0
         s.at_ns = s.now_ns
     }
@@ -253,9 +290,17 @@ priv fn demo_search(mut s: State) {
     for c in s.albums { if fold_has(c.title, q) || fold_has(c.sub, q) { s.found_cards.push(c.clone()) } }
 }
 
+/// Takes in one message, and keeps count of what's being listened to.
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    // Those for what Strum does by itself are looked after in habits.blood.
+    own(mut s, msg, mut cmds)
+    act(mut s, move msg, mut cmds)
+    keep_count(mut s, mut cmds)
+}
+
+fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Tab(t) => { s.tab = t; s.page = .None; s.player_open = false; s.sheet = .None }
+        .Tab(t) => { s.tab = t; s.page = .None; s.player_open = false; s.sheet = .None; if t is .Home { jot(mut s, .Front) } }
         .Open(shelf, i) => {
             let cards = copy_cards(s.cards(shelf))
             if i >= cards.len() { return }
@@ -264,13 +309,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             seek_one(mut s, card.art, MIDDLE)
             let songs: Vec<Song> = []
             if s.demo { for song in s.top { if !card.is_album || song.album == card.title { songs.push(song.clone()) } } }
-            ask(mut s, .Page(card.uri.clone(), 0), move call)
+            // Spotify's mark for a list as it is now comes with the library.
+            for c in s.mixes { if c.uri == card.uri { card.mark = c.mark.clone() } }
+            // What's kept here comes first, and may be all that's needed.
+            if s.mine.on { jot(mut s, .Page(card.clone())) } else { ask(mut s, .Page(card.uri.clone(), 0), move call) }
             s.page = .Some(Page { card, songs, loading: !s.demo })
         }
         .Back => {
             if !(s.sheet is .None) { s.sheet = .None }
             else if s.player_open { s.player_open = false }
-            else { s.page = .None }
+            else { s.page = .None; if s.tab is .Home { jot(mut s, .Front) } }
         }
         .More => {
             if s.page is .Some(p) {
@@ -281,7 +329,14 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 for i in from..std.num.min(p.songs.len(), next.shown) { part.push(p.songs[i].clone()) }
                 seek_art(mut s, part, [])
                 s.page = .Some(next)
-            } else { s.more_saved = false; ask(mut s, .Saved(s.saved.len()), strum.wire.saved_tracks(s.saved.len())) }
+            } else if s.mine.saved_shown < s.saved.len() {
+                let from = s.mine.saved_shown
+                s.mine.saved_shown += ROWS
+                let part: Vec<Song> = []
+                for i in from..std.num.min(s.saved.len(), s.mine.saved_shown) { part.push(s.saved[i].clone()) }
+                seek_art(mut s, part, [])
+                know(mut s, part)
+            } else { s.mine.saved_shown += ROWS; s.more_saved = false; ask(mut s, .Saved(s.saved.len()), strum.wire.saved_tracks(s.saved.len())) }
         }
         .Retry => {
             if !s.cut.is_empty() { s.cut = ""; s.load() }
@@ -321,17 +376,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RowDrag(l, i, dx) => s.row_drag = .Some((l, i, dx))
         .RowDrop(l, i, dx) => {
             s.row_drag = .None
-            if dx >= QUEUE_PT {
-                let songs = copy_songs(s.songs(l))
-                if i < songs.len() {
-                    if s.here { if s.loaded { tell_deck(mut s, deck_add(songs[i].uri)) } } else { ask(mut s, .Nothing, strum.wire.enqueue(songs[i].uri)) }
-                    let rest = std.mem.take(mut s.queue)
-                    s.queue.push(songs[i].clone())
-                    for q in rest { s.queue.push(q.clone()) }
-                    s.picked += 1
-                    s.say("Playing next: ${songs[i].title}", mut cmds)
-                }
-            }
+            if dx >= QUEUE_PT && i < s.songs(l).len() { let song = s.songs(l)[i].clone(); play_next(mut s, song, mut cmds) }
         }
         .Toggle => {
             hold(mut s)
@@ -351,10 +396,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Seek(f) => {
             s.scrub = .None
             let len = if s.song is .Some(song) { song.ms } else { 0 }
-            s.base_ms = (len.to_f64() * f.to_f64()).to_u64()
-            s.at_ns = s.now_ns
-            if s.demo { return }
-            if s.here { if s.loaded { tell_deck(mut s, deck_seek(s.base_ms)); quiet(mut s, mut cmds) } } else { tell(mut s, strum.wire.seek(s.base_ms), mut cmds) }
+            s.mine.tally.fresh = false
+            go_to(mut s, (len.to_f64() * f.to_f64()).to_u64(), mut cmds)
         }
         .Loud(f) => {
             // A finger moves in steps finer than Spotify's.
@@ -402,6 +445,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let song = if s.song is .Some(x) { x.clone() } else { return }
             s.liked = !s.liked
             ask(mut s, .Nothing, strum.wire.save(song.uri, s.liked))
+            jot(mut s, .Save(song.clone(), s.liked))
             let rest: Vec<Song> = []
             if s.liked { rest.push(song.clone()) }
             for x in s.saved { if x.uri != song.uri { rest.push(x.clone()) } }
@@ -420,6 +464,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if i >= s.speakers.len() { return }
             for k in 0..s.speakers.len() { s.speakers[k].active = k == i }
             s.speaker = s.speakers[i].name.clone()
+            jot(mut s, .Speaker(s.speaker.clone()))
             let id = s.speakers[i].id.clone()
             s.sheet = .None
             if s.demo { return }
@@ -455,9 +500,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.query_no += 1
             s.search_cut = false
             s.searched = s.demo
+            // What's here already is found at once.
+            if s.query.trim().is_empty() { s.mine.near = []; s.mine.near_cards = [] } else { jot(mut s, .Find(s.query_no, s.query.clone())) }
             if s.demo { demo_search(mut s) } else if s.query.trim().is_empty() { s.found = []; s.found_cards = [] } else { cmds.after(std.time.millis(300), .Settle(1_000_000_000 + s.query_no)) }
         }
-        .Clear => { s.query = ""; s.query_no += 1; s.found = []; s.found_cards = [] }
+        .Clear => { s.mine.near = []; s.mine.near_cards = []; s.query = ""; s.query_no += 1; s.found = []; s.found_cards = [] }
         .Second => {
             let len = if s.song is .Some(x) { x.ms } else { 0 }
             if s.playing && len > 0 && s.position() >= len {
@@ -487,9 +534,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.refresh()
             }
         }
-        .ToastDone(no) => if no == s.toast_no { s.toast = "" }
+        .ToastDone(no) => if no == s.toast_no { s.toast = ""; s.mine.act = .None }
         .SignOut => s.orders.push(.SignOut)
         .Quit => cmds.quit()
+        .Go(_) | .Resume | .Pin | .Mix(_) | .Sort(_) | .SleepIn(_) | .SleepSong | .SleepOff | .Act | .About(_, _) | .AboutNow | .AddNext | .StartHere | .StartFirst | .Never(_) | .Stats(_) | .Saver | .Import | .Forget => {}
     }
 }
 

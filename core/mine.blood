@@ -1,0 +1,183 @@
+/// What Strum knows of your listening, and what it makes of it: what's worth offering now, what to
+/// play next, and where you were. The diary keeps it on disk; `Note`s go there and `Told`s come back.
+namespace strum
+
+/// A song's past with this listener. Times are milliseconds since 1970.
+@derive(Eq) pub struct Fact {
+    pub uri: str = ""
+    /// Listened to for half a minute or half its length; or left before that; and left so in a row.
+    pub plays: u64 = 0
+    pub skips: u64 = 0
+    pub run: u64 = 0
+    /// How long it has been heard for in all.
+    pub ms: u64 = 0
+    pub first: i64 = 0
+    pub last: i64 = 0
+    /// How much it's liked of late: a play counts for half as much every month that passes.
+    pub score: f64 = 0.0
+    /// Where to start it, and whether to pass over it.
+    pub start: u64 = 0
+    pub never: bool = false
+}
+
+/// Where a list was left.
+@derive(std.Json) pub struct Left { pub song: Song, pub ms: u64 }
+/// Something for the front page.
+pub struct Pick { pub card: Card, pub pinned: bool = false, pub left: Option<Left> = .None }
+/// How much a playlist, album or speaker is used.
+pub struct Use { pub key: str, pub uses: u64, pub score: f64 }
+
+/// A song's whole page.
+pub struct About { pub song: Song, pub fact: Fact, pub kin: Vec<Song> }
+
+@derive(Copy, Eq) pub enum Span { Week, Month, Year, Ever }
+pub struct Tops { pub song: Song, pub plays: u64, pub ms: u64 }
+/// What was listened to in some stretch of time. `days` are the last year's, oldest first.
+pub struct Stats { pub span: Span, pub ms: u64, pub plays: u64, pub songs: Vec<Tops>, pub artists: Vec<Use>, pub days: Vec<u64>, pub since: str }
+
+/// Everything needed to go on after a restart.
+@derive(std.Json) pub struct Moment {
+    pub song: Option<Song>
+    pub ms: u64
+    pub queue: Vec<Song>
+    pub picked: u64
+    pub list: Vec<Song>
+    pub context: str
+    pub from: Option<Card>
+    pub shuffle: bool
+}
+/// The lists last fetched, to show until newer ones come.
+@derive(std.Json) pub struct Shelves { pub recent: Vec<Song>, pub top: Vec<Song>, pub mixes: Vec<Card>, pub albums: Vec<Card>, pub total: u64 }
+
+/// For the diary. Most are written down; the questions are answered with a `Told`.
+pub enum Note {
+    /// `song` played for `ms`. `hop` is when the listener left it for the next.
+    Heard { song: Song, ms: u64, hop: bool, from: Option<Card> }
+    /// A list was started or opened.
+    Used(Card)
+    Speaker(str)
+    Pin(Card, bool)
+    Never(Song, bool)
+    Start(Song, u64)
+    /// Where a list was left, and all that's playing.
+    Now { moment: Moment }
+    /// How far into the song that is by now.
+    Place(u64)
+    /// A song's name, length and cover, found out later.
+    Known(Song)
+    Shelves(Shelves)
+    /// The whole library, and a whole list: Spotify's mark for its version comes with it.
+    Library(Vec<Song>)
+    Save(Song, bool)
+    List(Card, Vec<Song>)
+    Saver(bool)
+    Import
+    Erase
+    /// The account is gone from this computer, and what was fetched for it goes too.
+    Leave
+
+    /// Everything the first screen needs, at the start.
+    Begin
+    Front
+    Facts(Vec<str>)
+    Find(u64, str)
+    Page(Card)
+    About(Song)
+    Stats(Span)
+}
+
+pub enum Told {
+    Begin { moment: Option<Moment>, shelves: Option<Shelves>, saved: Vec<Song>, saver: bool }
+    Front { picks: Vec<Pick>, smart: Vec<Card>, uses: Vec<Use>, speakers: Vec<Use>, today: u64 }
+    Facts(Vec<Fact>)
+    /// The song just left, for an offer to pass over it from now on.
+    Left(Song, Fact)
+    Found(u64, Vec<Song>, Vec<Card>)
+    Page { uri: str, songs: Vec<Song>, left: Option<Left>, pinned: bool, mark: str }
+    About(About)
+    Stats(Stats)
+    /// How an import is going, or how it went.
+    Import(str)
+    /// The diary can't be used, and why.
+    Trouble(str)
+}
+
+/// Lists Strum makes itself have addresses of this kind.
+pub const SMART: str = "strum:"
+pub const SAVED: str = "strum:saved"
+pub fn is_smart(uri: str) -> bool { uri.starts_with(SMART) }
+/// Those that keep themselves up to date: address, name, and what's in them.
+pub const LISTS: [(str, str, str); 6] = [
+    ("strum:hot", "Current obsessions", "What you can’t stop playing"),
+    ("strum:most", "Most played", "Your favorites, by how much you play them"),
+    ("strum:lost", "Forgotten favorites", "Loved once, not heard in two months"),
+    ("strum:day", "On this day", "What you played a month or a year ago"),
+    ("strum:new", "Never played", "Saved, and still waiting"),
+    ("strum:rare", "Worth another listen", "Saved, and heard only once or twice"),
+]
+pub fn smart_card(uri: str) -> Card {
+    if uri == SAVED { return Card { uri: uri.clone(), title: "Saved songs", sub: "Your library" } }
+    for (u, name, sub) in LISTS { if u == uri { return Card { uri: uri.clone(), title: name.clone(), sub: sub.clone() } } }
+    Card { uri: uri.clone() }
+}
+
+/// Ways to shuffle: everything evenly, the songs you love more often, or the ones you hardly play.
+@derive(Copy, Eq) pub enum Mix { Even, Loved, Rare }
+/// How the library is ordered: by use, as Spotify has it, or by name.
+@derive(Copy, Eq) pub enum Sort { Used, Own, Name }
+@derive(Copy, Eq) pub enum Sleep { Off, At(u64), Song }
+/// What the button beside a message does.
+pub enum Act { None, Undo(Moment), Never(Song), Unpin(Card) }
+
+/// The song being listened to, and for how long so far.
+pub struct Tally {
+    pub song: Option<Song> = .None
+    pub ms: u64 = 0
+    pub at_ns: u64 = 0
+    pub on: bool = false
+    /// Left early by the listener's own hand.
+    pub hop: bool = false
+    /// Its starting point hasn't been looked at yet.
+    pub fresh: bool = false
+    pub placed_ns: u64 = 0
+}
+
+pub struct Mine {
+    /// There's a diary to write in.
+    pub on: bool = false
+    pub trouble: str = ""
+    pub facts: Map<str, Fact> = Map.new()
+    pub picks: Vec<Pick> = []
+    pub front: Vec<Card> = []
+    pub smart: Vec<Card> = []
+    pub uses: Map<str, f64> = Map.new()
+    pub speakers: Vec<Use> = []
+    pub today: u64 = 0
+    /// Found here before Spotify has answered.
+    pub near: Vec<Song> = []
+    pub near_cards: Vec<Card> = []
+    /// The list being played through.
+    pub from: Option<Card> = .None
+    pub tally: Tally = Tally {}
+    /// A list to play as soon as its songs are here, and from where.
+    pub go: Option<Pick> = .None
+    pub sort: Sort = .Used
+    pub sleep: Sleep = .Off
+    /// How loud it was before the sleep timer began turning it down.
+    pub hush: Option<f32> = .None
+    pub act: Act = .None
+    pub about: Option<About> = .None
+    pub kin: Vec<Song> = []
+    pub stats: Option<Stats> = .None
+    pub tops: Vec<Song> = []
+    pub saver: bool = false
+    pub import_note: str = ""
+    pub sure: bool = false
+    /// Asked for by name, so it plays even if it's one to pass over; and how many were passed over in a row.
+    pub chosen: str = ""
+    pub passed: u64 = 0
+    /// The library on its way, page by page, and how long Spotify said it was the last time.
+    pub coming: Vec<Song> = []
+    pub total: u64 = 0
+    pub saved_shown: u64 = ROWS
+}

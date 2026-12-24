@@ -237,7 +237,7 @@ const MOCK: str = "http://127.0.0.1:1"
 const START: i64 = 1700000000000
 const HOME: str = "/home/me/.config/strum/session.json"
 const DEN: str = "/home/me/.local/share/strum"
-const SCOPES: str = "streaming user-read-private user-library-read user-modify-playback-state user-read-playback-state playlist-read-private"
+const SCOPES: str = strum.wire.SCOPES
 
 /// A Spotify with the demo library.
 fn new_world() -> std.sync.Shared<std.sync.Mutex<World>> {
@@ -268,16 +268,19 @@ fn session(s: view std.sync.Shared<std.sync.Mutex<World>>, user: str) -> Session
 layer Mock = { std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Env.Empty, http.LiteralLookup }
 
 /// All of Strum but its window, its threads taking turns instead of running at once.
-linear struct Rig { l: Live, hand: Hand, cords: Vec<Cord>, s: strum.State, due: Dues, later: Vec<Later>, stages: Vec<str>, events: Vec<strum.Heard> }
-fn Rig.new(session: Session) -> Rig needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Clock.TestControl } fails { std.sys.IoError } {
-    std.sys.Clock.Test.advance(std.time.millis(START))
+linear struct Rig { l: Live, hand: Hand, cords: Vec<Cord>, s: strum.State, due: Dues, later: Vec<Later>, stages: Vec<str>, events: Vec<strum.Heard>, diary: strum.diary.Diary, pen: Pen }
+fn Rig.new(session: Session) -> Rig needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs } fails { std.sys.IoError } {
+    if wall_ms() < START.to_u64() { std.sys.Clock.Test.advance(std.time.millis(START)) }
     let l = Live.new(MOCK, HOME, DEN, session.clone())?
     l.chip = 62u8
-    Rig { l: move l, hand: Hand {}, cords: Vec.new_linear<Cord>(), s: strum.State {}, due: Dues.new(), later: [], stages: [], events: [] }
+    errdefer l.close()
+    let diary = try { l.open_diary()? } catch { _ => fail std.sys.IoError { kind: .NotFound, path: "diary" } }
+    Rig { l: move l, hand: Hand {}, cords: Vec.new_linear<Cord>(), s: strum.State {}, due: Dues.new(), later: [], stages: [], events: [], diary: move diary, pen: Pen.new(0) }
 }
-fn Rig.close(move r: Rig) needs { std.sys.Net } {
-    let Rig { l, cords, .. } = move r
+fn Rig.close(move r: Rig) needs { std.sys.Net, std.sys.Fs } {
+    let Rig { l, cords, diary, .. } = move r
     let_go(move cords)
+    diary.close()
     l.close()
 }
 /// Someone touches something.
@@ -285,9 +288,11 @@ fn Rig.does(mut r: Rig, move m: strum.Msg) needs { std.sys.Clock } { hand(mut r.
 
 /// Everything takes a turn. True if any of it had something to do.
 fn Rig.turn(mut r: Rig, w: view std.sync.Shared<std.sync.Mutex<World>>) -> bool
-    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } {
+    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env } {
     let busy = false
     r.l.carry_out(mut r.s, mut r.due)
+    while r.l.notes.try_recv() is .Ok(n) { r.l.write_down(mut r.diary, mut r.pen, n); busy = true }
+    if r.l.import_more(mut r.diary, mut r.pen) { busy = true }
     while r.l.jobs.try_recv() is .Ok(j) { r.l.serve(j); busy = true }
     if r.l.mind_more(mut r.hand, mut r.cords) is .Some(0) { busy = true }
     // The thread that runs Soloist, and Soloist itself.
@@ -343,11 +348,13 @@ fn Rig.ended(mut r: Rig, code: u8) needs { std.sys.Net } { r.l.desk.with { mut d
 fn blank() -> strum.sim.Sim { strum.sim.Sim { db: strum.sim.Db.new(), now: 0, seed: [], base: "" } }
 /// Lets `ms` go by, a tenth of a second at a time.
 fn Rig.run(mut r: Rig, w: view std.sync.Shared<std.sync.Mutex<World>>, ms: u64)
-    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } {
+    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env } {
     let until = wall_ms() + ms
     loop {
-        for n in 0..100u64 { if !r.turn(w) { break }; assert n < 99 }
+        for n in 0..1000u64 { if !r.turn(w) { break }; assert n < 999 }
         if wall_ms() >= until { return }
+        // The window's own ticking.
+        if r.s.playing && !r.s.waiting && wall_ms() % 1000 < 100 { r.does(.Second) }
         std.sys.Clock.sleep(std.time.millis(100))
     }
 }

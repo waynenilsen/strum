@@ -1,0 +1,174 @@
+/// Bringing in the listening history Spotify sends on request, a few hundred plays at a time so that
+/// everything else goes on meanwhile. Both kinds are read: the extended one, and the last year's.
+namespace strum.diary
+
+/// One play, in either kind of file.
+@derive(std.Json) struct Old {
+    ts: Option<str>
+    ms_played: Option<u64>
+    master_metadata_track_name: Option<str>
+    master_metadata_album_artist_name: Option<str>
+    master_metadata_album_album_name: Option<str>
+    spotify_track_uri: Option<str>
+    skipped: Option<bool>
+    endTime: Option<str>
+    artistName: Option<str>
+    trackName: Option<str>
+    msPlayed: Option<u64>
+}
+
+pub struct Import {
+    priv zip: Option<zip.Archive> = .None
+    priv names: Vec<u64> = []
+    /// The file being read and how far.
+    priv file: u64 = 0
+    priv text: Vec<u8> = []
+    priv at: u64 = 0
+    /// Plays brought in, and those left out for being here already or not being songs.
+    pub took: u64 = 0
+    pub left: u64 = 0
+    pub first: i64 = 0
+    pub last: i64 = 0
+    priv known: Map<str, str> = Map.new()
+    priv before: i64 = 0
+    priv before_at: i64 = 0
+}
+
+/// Whether a file by this name could be a history.
+pub fn is_history(name: str) -> bool {
+    let n = std.text.lower(name)
+    (n.contains("spotify") && n.ends_with(".zip")) || (n.contains("streaming") && n.contains("history") && n.ends_with(".json"))
+}
+priv fn is_part(path: str) -> bool {
+    let n = std.text.lower(path)
+    n.ends_with(".json") && n.contains("streaming") && n.contains("history") && !n.contains("video") && !n.contains("podcast") && !n.contains("audiobook")
+}
+
+/// None when there's no history in it.
+pub fn Import.open(name: str, move bytes: Vec<u8>) -> Option<Import> {
+    if std.text.lower(name).ends_with(".json") { return .Some(Import { text: move bytes }) }
+    let a = try { zip.Archive.from_bytes_with(bytes, limits())? } catch { _ => return .None }
+    let names: Vec<u64> = []
+    let i = 0u64
+    for e in a.entries() { if is_part(e.path) { names.push(i) }; i += 1 }
+    if names.is_empty() { return .None }
+    .Some(Import { zip: .Some(move a), names })
+}
+priv fn limits() -> zip.Options { zip.Options { max_inflated_bytes: 1000000000, ..zip.Options.default() } }
+
+/// The next `{…}` in the file, or none at its end. What's in quotes may have brackets of its own.
+priv fn Import.next(mut m: Import) -> Option<str> {
+    let (deep, quoted, from) = (0u64, false, 0u64)
+    let i = m.at
+    let n = m.text.len()
+    while i < n {
+        let b = m.text[i]
+        if quoted { if b == '\\' { i += 1 } else if b == '"' { quoted = false } }
+        else if b == '"' { quoted = true }
+        else if b == '{' { if deep == 0 { from = i }; deep += 1 }
+        else if b == '}' && deep > 0 { deep -= 1; if deep == 0 { m.at = i + 1; return .Some(std.text.from_utf8_lossy(m.text[from..i + 1])) } }
+        i += 1
+    }
+    m.at = n
+    .None
+}
+
+fn digits(s: str, from: u64, to: u64) -> i64 {
+    let v: i64 = 0
+    for i in from..std.num.min(to, s.len()) { let b = s.byte(i); if b < '0' || b > '9' { return 0 }; v = v * 10 + (b - '0').to_i64() }
+    v
+}
+/// "2023-04-05T06:07:08Z" or "2023-04-05 06:07", in milliseconds since 1970; 0 for anything else.
+fn moment_of(s: str) -> i64 {
+    if s.len() < 16 { return 0 }
+    let (y, mo, d) = (digits(s, 0, 4), digits(s, 5, 7), digits(s, 8, 10))
+    if y < 2006 || y > 2200 || mo < 1 || mo > 12 || d < 1 || d > 31 { return 0 }
+    let (month, date) = (std.time.Month(mo.to_u8()), std.time.Day(d.to_u8()))
+    let day = std.time.days_from_civil(std.time.date(y.to_i32(), month, date) ?? std.time.civil_from_days(0))
+    (day * 86400 + digits(s, 11, 13) * 3600 + digits(s, 14, 16) * 60 + if s.len() >= 19 { digits(s, 17, 19) } else { 0 }) * 1000
+}
+
+/// What the running totals gain for one song, put together before they're written.
+priv struct Gain { plays: i64 = 0, skips: i64 = 0, ms: i64 = 0, first: i64 = 0, last: i64 = 0, heat: f64 = 0.0, hot: f64 = 0.0 }
+
+/// Brings in some more. False when that was all of it.
+pub fn Diary.bring(mut d: Diary, mut m: Import, w: When) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if m.at >= m.text.len() {
+        if m.file >= m.names.len() { m.text = []; return false }
+        m.text = if m.zip is .Some(a) { a.bytes_at(m.names[m.file], limits()) ?? Vec.new<u8>() } else { [] }
+        m.at = 0
+        m.file += 1
+        return true
+    }
+    let _ = d.db.exec("BEGIN")?
+    let whole_part = false
+    defer { if !whole_part && d.db.is_in_transaction() { try { let _ = d.db.exec("ROLLBACK")? } catch { _ => () } } }
+    let gains: Map<i64, Gain> = Map.new()
+    for _ in 0..400u64 {
+        let .Some(one) = m.next() else { break }
+        let o = try { std.json.decode<Old>(one)? } catch { std.json.Bad { .. } => { m.left += 1; continue } }
+        d.old_play(mut m, mut gains, o, w)?
+    }
+    for id in gains.keys() {
+        let g = try { gains.get(id)? } catch { std.NotFound { .. } => continue }
+        d.run("UPDATE song SET plays = plays + ?1, skips = skips + ?2, time = time + ?3, first = CASE WHEN ?4 > 0 AND (first = 0 OR first > ?4) THEN ?4 ELSE first END, last = max(last, ?5), heat = heat + ?6, hot = hot + ?7 WHERE id = ?8",
+            [n(g.plays), n(g.skips), n(g.ms), n(g.first), n(g.last), f(g.heat), f(g.hot), n(id)])?
+    }
+    let _ = d.db.exec("COMMIT")?
+    whole_part = true
+    true
+}
+
+priv fn words(a: Option<str>, b: Option<str>) -> str { if a is .Some(x) { return x.clone() }; if b is .Some(x) { return x.clone() }; "" }
+
+priv fn Diary.old_play(mut d: Diary, mut m: Import, mut gains: Map<i64, Gain>, o: Old, w: When) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let title = words(o.master_metadata_track_name, o.trackName)
+    let artist = words(o.master_metadata_album_artist_name, o.artistName)
+    let at = moment_of(words(o.ts, o.endTime))
+    let ms = o.ms_played ?? o.msPlayed ?? 0
+    let uri = words(o.spotify_track_uri, .None)
+    if title.is_empty() || at == 0 || at > w.ms || ms < 1000 { m.left += 1; return }
+    if uri.is_empty() {
+        // The short kind only has names. They can be placed if the song is known from elsewhere.
+        let key = "${title}\n${artist}"
+        if !m.known.contains(key) {
+            let r = d.rows("SELECT uri FROM song WHERE title = ? AND (artist = ?2 OR artist LIKE ?2 || ',%') LIMIT 1", [t(title), t(artist)])?
+            m.known.put(key.clone(), if r.len() > 0 { text(r, 0, 0) } else { "" })
+        }
+        uri = m.known.get(key) ?? ""
+    }
+    if !uri.starts_with("spotify:track:") { m.left += 1; return }
+    let id = d.song(strum.Song { uri, title, artist, album: words(o.master_metadata_album_album_name, .None) })?
+    // Strum may have written this one down itself, by a clock a little off Spotify's.
+    if d.rows("SELECT 1 FROM play WHERE song = ? AND at BETWEEN ? AND ? LIMIT 1", [n(id), n(at - 60000), n(at + 60000)])?.len() > 0 { m.left += 1; return }
+    let real = is_real(ms, 0)
+    let day = w.at_day(at)
+    d.run("INSERT INTO play(at, song, ms, real, day, old) VALUES(?, ?, ?, ?, ?, 1)", [n(at), n(id), u(ms), n(if real { 1 } else { 0 }), n(day)])?
+    d.run("INSERT INTO day(day, ms, plays) VALUES(?, ?, ?) ON CONFLICT(day) DO UPDATE SET ms = ms + excluded.ms, plays = plays + excluded.plays", [n(day), u(ms), n(if real { 1 } else { 0 })])?
+    let g = gains.get(id) ?? Gain {}
+    g.ms += ms.to_i64()
+    if real {
+        g.plays += 1
+        g.first = if g.first == 0 { at } else { std.num.min(g.first, at) }
+        g.last = std.num.max(g.last, at)
+        g.heat += worth(at, MONTH)
+        g.hot += worth(at, WEEK)
+        if m.before != 0 && m.before != id && at > m.before_at && at - m.before_at < ms.to_i64() + 1200000 {
+            for (a, b) in [(m.before, id), (id, m.before)] { d.run("INSERT INTO kin(a, b, n) VALUES(?, ?, 1) ON CONFLICT(a, b) DO UPDATE SET n = n + 1", [n(a), n(b)])? }
+        }
+        m.before = id
+        m.before_at = at
+    } else if o.skipped ?? false { g.skips += 1 }
+    gains.put(id, g)
+    m.took += 1
+    m.first = if m.first == 0 { at } else { std.num.min(m.first, at) }
+    m.last = std.num.max(m.last, at)
+}
+
+/// How it's going, or how it went.
+pub fn Import.word(m: Import, done: bool) -> str {
+    if !done { return "Bringing in your history: ${m.took} plays…" }
+    if m.took == 0 { return if m.left == 0 { "There’s no history in that file." } else { "All of that history was here already." } }
+    let (a, b) = (std.time.civil_from_days(down(m.first, 86400000)).year, std.time.civil_from_days(down(m.last, 86400000)).year)
+    "Brought in ${m.took} plays ${if a == b { "from ${a}" } else { "from ${a} to ${b}" }}."
+}

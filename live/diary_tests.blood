@@ -1,0 +1,143 @@
+/// The diary at work: Strum closed and opened again, with a simulated Spotify and a disk in memory.
+namespace strum.live
+
+/// Strum started once more: the same disk and the same account.
+priv fn again(w: view std.sync.Shared<std.sync.Mutex<World>>) -> Rig needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let r = Rig.new(session(w, "demo"))?
+    r.s.with_diary()
+    r
+}
+priv fn mix_at(s: strum.State, title: str) -> u64 { for i in 0..s.mixes.len() { if s.mixes[i].title == title { return i } }; 999 }
+priv fn name(s: strum.State) -> str { if s.song is .Some(x) { x.title.clone() } else { "" } }
+
+test "closed in the middle of a list, Strum opens there again and goes on" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let title = ""
+        let second = ""
+        {
+            let r = paired(w)?
+            defer r.close()
+            r.s.with_diary()
+            r.s.load()
+            r.run(w, 1000)
+            assert r.s.mixes.len() > 0
+            r.does(.Open(.Mixes, 0))
+            r.run(w, 1000)
+            title = if r.s.page is .Some(p) { p.card.title.clone() } else { "" }
+            r.does(.Play(.Page, 1))
+            r.run(w, 41000)
+            second = name(r.s)
+            assert !second.is_empty() && r.s.playing
+            r.does(.Toggle)
+            r.run(w, 500)
+            r.s.last_words()
+            r.run(w, 200)
+            r.l.silence()
+            r.run(w, 200)
+        }
+        // Nothing has come from Spotify yet, and it's all there.
+        let r = again(w)?
+        defer r.close()
+        let before = asked(w, "")
+        let _ = r.turn(w)
+        assert name(r.s) == second && !r.s.playing && r.s.position() > 5000
+        assert r.s.mixes.len() > 0 && asked(w, "/v1/me/playlists") <= 1
+        assert r.s.mine.picks.len() == 1 && r.s.mine.picks[0].card.title == title
+        assert before <= asked(w, "")
+        // The list opens without asking for its songs again.
+        let lists = asked(w, "/v1/playlists/")
+        r.s.load()
+        r.run(w, 3000)
+        r.does(.Open(.Mixes, mix_at(r.s, title)))
+        r.run(w, 500)
+        if r.s.page is .Some(p) { assert "${p.songs.len() > 1} ${p.loading} ${p.left is .Some(_)}" == "true false true" } else { assert false }
+        assert asked(w, "/v1/playlists/") == lists
+        // One press, and the sound goes on from there.
+        assert "${r.s.deck}" == "Deck.Ready"
+        let at = r.s.position()
+        r.does(.Toggle)
+        r.run(w, 2000)
+        let (on_air, ms) = on(w) { mut w => let p = w.sim.settle("demo"); (p.playing, p.ms) }
+        assert on_air && ms >= at && ms < at + 5000
+    }
+}
+
+test "what's played counts, and finds its way to the front, the search and the totals" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        defer r.close()
+        r.s.with_diary()
+        r.s.load()
+        r.run(w, 500)
+        r.does(.Play(.Found, 1))
+        r.run(w, 60000)
+        r.does(.Query("hungarian"))
+        r.run(w, 100)
+        assert r.s.mine.near.len() == 1 && r.s.mine.near[0].title.contains("Hungarian")
+        r.does(.Stats(.Week))
+        r.run(w, 100)
+        if r.s.mine.stats is .Some(x) { assert x.plays == 1 && x.ms > 40000 && x.songs.len() == 1 } else { assert false }
+        assert r.s.fact(song("Hungarian Dance No. 5")).plays == 1
+    }
+}
+
+test "a cover comes from the disk the second time" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        r.s.with_diary()
+        r.s.load()
+        r.run(w, 500)
+        let art = ""
+        for x in r.s.saved { if !x.art.is_empty() { art = x.art.clone() } }
+        assert !art.is_empty() && r.s.pictures.len() > 0
+        let before = asked(w, "")
+        r.l.serve(Job { no: 77, method: "GET", url: art, token: false, px: 112 })
+        let (_, done) = r.l.news()
+        assert "${done.len()} ${done[0].side} ${asked(w, "") - before}" == "1 112 0"
+        // Room is made by letting the oldest go.
+        let n = (std.sys.Fs.list("${DEN}/covers")?).len()
+        r.l.trim_covers(1)
+        assert n > 0 && (std.sys.Fs.list("${DEN}/covers")?).len() == 0
+    }
+}
+
+test "a history in Downloads is brought in, and none is said to be missing" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = Rig.new(session(w, "demo"))?
+        defer r.close()
+        r.s.with_diary()
+        r.does(.Import)
+        r.run(w, 100)
+        assert r.s.mine.import_note.contains("No history found")
+        std.sys.Fs.make_dir_all("./Downloads")?
+        let all = ""
+        for i in 0..900u64 { all = "${all}${if i > 0 { "," } else { "" }}{\"ts\":\"2022-0${1 + i / 300}-${10 + i / 30 % 10}T${10 + i % 10}:${10 + i % 30}:00Z\",\"ms_played\":90000,\"master_metadata_track_name\":\"Old ${i % 7}\",\"master_metadata_album_artist_name\":\"Someone\",\"master_metadata_album_album_name\":\"Then\",\"spotify_track_uri\":\"spotify:track:old${i % 7}\"}" }
+        std.sys.Fs.write("./Downloads/Streaming_History_Audio_2025.json", strum.sim.bytes_of("[${all}]"))?
+        r.does(.Import)
+        r.run(w, 300)
+        assert r.s.mine.import_note == "Brought in 900 plays from 2022."
+    }
+}
+
+test "a diary that can't be read is put aside, and a new one begun" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        std.sys.Fs.make_dir_all(DEN)?
+        std.sys.Fs.write("${DEN}/diary.db", strum.sim.bytes_of("this was never a database, whatever its name says, and it goes on for a while so that a header fits in it easily"))?
+        let r = again(w)?
+        defer r.close()
+        r.run(w, 100)
+        assert r.s.mine.on && r.s.mine.trouble.is_empty()
+        assert std.sys.Fs.exists("${DEN}/diary.db.old")?
+    }
+}

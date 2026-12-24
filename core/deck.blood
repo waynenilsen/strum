@@ -123,7 +123,7 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
         if speed > 0.0 && then > 0.0 && wall.to_f64() > then { ms += (wall.to_f64() - then) * speed }
         if !s.starting { s.base_ms = ms.to_u64(); s.at_ns = s.now_ns }
     }
-    if f.volume is .Some(pct) { if !s.settling { s.volume = pct.to_f32() / 100.0 } }
+    if f.volume is .Some(pct) { if !s.settling && s.mine.hush is .None { s.volume = pct.to_f32() / 100.0 } }
     if f.options is .Some(o) {
         if !s.settling {
             if o.shuffle is .Some(on) { s.shuffle = on }

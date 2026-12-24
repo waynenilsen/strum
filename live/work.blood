@@ -46,8 +46,15 @@ pub fn Live.work(l: Live) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sy
     }
 }
 fn Live.serve(l: Live, j: Job) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net } {
-    let done = l.carry(j)
-    if j.px > 0 && done.status == 200 {
+    // Covers never change, so one that was fetched before is as good.
+    let kept = if j.px > 0 { l.kept_cover(j.url) } else { [] }
+    let done = if kept.len() > 0 { Done { no: j.no, status: 200, body: move kept } } else {
+        let d = l.carry(j)
+        if j.px > 0 && d.status == 200 { l.keep_cover(j.url, d.body) }
+        move d
+    }
+    if j.ahead { done.body = [] }
+    else if j.px > 0 && done.status == 200 {
         done = try {
             let p = square(picture(done.body)?, j.px)
             Done { no: j.no, status: 200, side: p.w, body: p.rgba.clone() }

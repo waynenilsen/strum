@@ -84,6 +84,7 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
     // Before any thread starts, so that none of them is ended by a signal instead.
     let told = stops()?
     defer told.close() ?? ()
+    let zone = strum.live.zone()
     scope {
         let a = fork { l.mind() }
         let b = fork { l.keep() }
@@ -92,9 +93,15 @@ priv fn run(sim: str, path: str, session: strum.live.Session) -> u8
         let e = fork { l.work() }
         let f = fork { l.work() }
         let g = fork { heed(l) }
+        let h = fork { l.remember_all(zone) }
+        s.with_diary()
         if session.on() { s.load() }
         let code = show(l, mut s)
+        // Its last lines, before anything is stopped.
+        s.last_words()
+        l.carry_out(mut s, mut strum.live.Dues.new())
         l.quit()
+        std.tasks.Task.join_ok(move h)
         l.remember((s.volume * 100.0 + 0.5).to_u64())
         l.silence()
         // The window is gone, and nothing unfinished is worth keeping the process for.
