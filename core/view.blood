@@ -156,11 +156,21 @@ priv fn title(mut v: ui.View<Msg>, text: str) {
     }
 }
 
+/// Says so when the library couldn't be fetched, with a way to try again.
+priv fn cut(mut v: ui.View<Msg>, s: State) {
+    if s.cut.is_empty() { return }
+    v.col("cut", ui.Box { gap: 14.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+        prose(mut v, "t", s.cut, 16.0, rgb(INK))
+        pill(mut v, "again", "Try again", false, .Retry)
+    }
+}
+
 priv fn home(mut v: ui.View<Msg>, s: State, w: f32) {
     title(mut v, "Listen")
     if s.demo {
         v.row("demo", ui.Box { pad: ui.Insets.xy(20.0, 0.0) }) { mut v => prose(mut v, "t", "A demo with a made-up library. There’s no sound.", 14.0, rgb(DIM)) }
     }
+    cut(mut v, s)
     if s.mixes.len() > 0 { heading(mut v, "h1", "Your playlists"); shelf(mut v, s, "mixes", .Mixes, w) }
     if s.recent.len() > 0 { heading(mut v, "h2", "Played recently"); songs(mut v, s, "recent", .Recent) }
     if s.top.len() > 0 { heading(mut v, "h3", "On repeat this month"); songs(mut v, s, "top", .Top) }
@@ -193,10 +203,11 @@ priv fn search(mut v: ui.View<Msg>, s: State, w: f32) {
 
 priv fn library(mut v: ui.View<Msg>, s: State, w: f32) {
     title(mut v, "Library")
-    heading(mut v, "h1", "Albums")
+    cut(mut v, s)
+    if s.albums.len() > 0 { heading(mut v, "h1", "Albums") }
     shelf(mut v, s, "albums", .Albums, w)
     heading(mut v, "h2", "Saved songs")
-    if s.saved.is_empty() { note(mut v, "none", "No saved songs", "Tap the heart on a song to keep it here.") }
+    if s.saved.is_empty() && (s.known || s.demo) { note(mut v, "none", "No saved songs", "Tap the heart on a song to keep it here.") }
     songs(mut v, s, "saved", .Saved)
     if !s.demo {
         v.row("outwrap", ui.Box { pad: ui.Insets.xy(20.0, 26.0) }) { mut v =>

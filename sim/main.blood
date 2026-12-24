@@ -208,6 +208,8 @@ priv fn serve(move db: Db, path: str, from: u64, args: Vec<str>) needs { std.sys
             s.files.insert(f.id.clone(), whole)
         }
     }
+    // Whoever stopped the last server didn't mean this one.
+    s.db.put("fault", "stop", "-")
     let home = 0x7f000001u32
     let web = std.os.tcp_listen(home, port.to_u16(), 64i32)?
     defer std.sys.Fs.close(move web) ?? ()

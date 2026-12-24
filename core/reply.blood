@@ -134,6 +134,7 @@ priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
             s.more_saved = std.json.decode<strum.wire.Entries>(body)?.items.len() == 50
             let songs = entries(body)?
             seek_art(mut s, songs, [])
+            s.known = true
             if from == 0 { s.saved = [] }
             for x in songs { s.saved.push(x.clone()) }
         }
@@ -212,6 +213,10 @@ pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: u
             s.page = .Some(Page { card, songs: [], loading: false, note: if status == 403 || status == 404 { "Spotify only shows apps the songs in playlists you own." } else { "Spotify couldn’t be reached. Go back and try again." } })
         }
         return
+    }
+    if want is .Recent || want is .Top || want is .Mixes || want is .Albums || want is .Saved(_) {
+        if status == 0 || status >= 500 || status == 429 { s.cut = "Can’t reach Spotify" }
+        else if status == 403 && fold_has(body, "not registered") { s.cut = "Your Spotify app doesn’t list this account. Add it under User Management at developer.spotify.com." }
     }
     if !tapped { return }
     s.say(if status == 0 { "Can’t reach Spotify" }

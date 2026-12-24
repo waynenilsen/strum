@@ -335,6 +335,10 @@ priv fn Live.pull(l: Live, mut o: Loader, mut f: Fetch, from_ms: u64) needs { ht
         if data.len() < 256 { fail LoadError.Unplayable { why: "This song’s file is damaged" } }
         data = data[strum.play.FRONT..data.len()].to_vec()
         if headers {
+            // Notes, or a picture, among the headers can make them long.
+            while !strum.play.has_packets(data, 3) && at + data.len() + strum.play.FRONT < f.size && data.len() < 4194304 {
+                data.push_bytes(l.range(mut o, mut f, data.len() + strum.play.FRONT, CHUNK)?)
+            }
             let rate = data[40].to_u64() | (data[41].to_u64() << 8) | (data[42].to_u64() << 16)
             if rate < 4000 || rate > 200000 { fail LoadError.Unplayable { why: "This song’s file is damaged" } }
             f.at = l.spot(mut o, mut f, rate, from_ms)?

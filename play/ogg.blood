@@ -106,6 +106,26 @@ pub fn Ogg.next(mut o: Ogg) -> Option<Packet> {
     .Some(p)
 }
 
+/// Whether the first `n` packets of a file are all here.
+pub fn has_packets(b: [u8], n: u64) -> bool {
+    let at = 0u64
+    let seen = 0u64
+    while at + 27 <= b.len && is_page(b, at) {
+        let segs = b[at + 26].to_u64()
+        if at + 27 + segs > b.len { return false }
+        let body = 0u64
+        for i in 0..segs {
+            let size = b[at + 27 + i].to_u64()
+            body += size
+            if size < 255 { seen += 1 }
+        }
+        at += 27 + segs + body
+        if at > b.len { return false }
+        if seen >= n { return true }
+    }
+    false
+}
+
 /// The first page in a stretch of a file that has a position: where it starts, and that position.
 pub fn find_page(b: [u8]) -> Option<(u64, u64)> {
     let i = 0u64
