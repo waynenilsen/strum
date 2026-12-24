@@ -10,7 +10,6 @@ priv fn request(method: str, url: str, body: str, token: str) -> http.ClientRequ
     }
     if !token.is_empty() { r = r.with_bearer(token)? }
     if !body.is_empty() { r = r.with_json_body(body) }
-    else if method == "PUT" || method == "POST" { r = r.with_header("Content-Length", "0")? }
     r
 }
 

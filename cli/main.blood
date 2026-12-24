@@ -7,6 +7,7 @@ const HELP: str = "strum-cli: Strum without a screen
   signout
   picture IN.jpg OUT.rgba          decode a cover
   get PATH                         ask the Web API, as in: get /me
+  put|post|delete PATH [JSON]      the same, to change something
   play URI... [--at MS]            play tracks one after another, printing what happens
                                    and taking pause, resume, next, seek MS, loud 0-100 and quit
 
@@ -62,10 +63,10 @@ priv fn run(args: Vec<str>, sim: str) -> u8
             0
         },
         "signout" => { l.sign_out(""); 0 },
-        "get" => {
+        "get" | "put" | "post" | "delete" => {
             scope {
                 let t = fork { l.work() }
-                l.ask(strum.live.Job { no: 1, method: "GET", url: "${strum.wire.API}${args[1]}" })
+                l.ask(strum.live.Job { no: 1, method: std.text.upper(args[0]), url: "${strum.wire.API}${args[1]}", body: if args.len() > 2 { args[2].clone() } else { "" } })
                 let answer = strum.live.Done { no: 0, status: 0, body: [] }
                 while answer.no == 0 {
                     wait(l, false, 5000)
@@ -76,7 +77,7 @@ priv fn run(args: Vec<str>, sim: str) -> u8
                 l.quit()
                 std.tasks.Task.join_ok(move t)
                 say("${answer.status} ${std.text.from_utf8_lossy(answer.body)}")
-                if answer.status == 200 { 0 } else { 1 }
+                if answer.status >= 200 && answer.status < 300 { 0 } else { 1 }
             }
         },
         "play" => {

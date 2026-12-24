@@ -58,6 +58,18 @@ sim fault rate-limit 1
 expect "being told to slow down" '"id":"demo"' "$(get /me)"
 sim fault server-error 1
 expect "a server error" '"id":"demo"' "$(get /me)"
+echo "Driving another speaker"
+call() { "$bin/strum-cli" "$@" | cut -c1-3; }
+kitchen=$(get /me/player/devices | sed 's/.*"id":"\([^"]*\)".*/\1/')
+any=$(sim tracks "Hungarian" | cut -d' ' -f1)
+expect "playing there" "^20" "$(call put "/me/player/play?device_id=$kitchen" "{\"uris\":[\"$any\"],\"position_ms\":4000}")"
+expect "it plays" '"playing":true' "$(sim now demo)"
+for c in "put /me/player/pause" "put /me/player/play" "put /me/player/seek?position_ms=9000" "put /me/player/volume?volume_percent=30" \
+    "put /me/player/shuffle?state=true" "put /me/player/repeat?state=context" "post /me/player/queue?uri=$any" "post /me/player/next" "post /me/player/previous" \
+    "delete /me/library?uris=$any" "put /me/library?uris=$any"; do
+    expect "${c%%\?*}" "^20" "$(call $c)"
+done
+echo "Losing access"
 sim revoke
 expect "access taken back signs out" "signed out: Spotify has signed you out" "$(get /me)"
 expect "for good" "^401" "$(get /me)"
