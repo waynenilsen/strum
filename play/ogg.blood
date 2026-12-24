@@ -1,0 +1,107 @@
+/// Ogg: splits a byte stream into pages and packets. Feed it bytes as they arrive, from any offset.
+namespace strum.play
+
+pub struct Packet {
+    pub data: Vec<u8>
+    /// Samples since the start once this packet is played, when the page says so.
+    pub granule: Option<u64>
+    /// This packet ends the stream.
+    pub last: bool
+}
+
+pub struct Ogg {
+    priv buf: Vec<u8> = []
+    priv at: u64 = 0
+    /// A packet that began on an earlier page.
+    priv part: Vec<u8> = []
+    priv whole: bool = false
+    priv ready: Vec<Packet> = []
+    priv taken: u64 = 0
+}
+
+/// An offset to continue from after a jump: the first page found, and nothing half-read.
+pub fn Ogg.new() -> Ogg { Ogg {} }
+
+pub fn Ogg.feed(mut o: Ogg, bytes: [u8]) {
+    if o.at > 65536 {
+        let rest: Vec<u8> = []
+        rest.push_bytes(o.buf[o.at..o.buf.len()])
+        o.buf = move rest
+        o.at = 0
+    }
+    o.buf.push_bytes(bytes)
+}
+
+@overflow(wrap)
+priv fn ogg_crc(page: [u8]) -> u32 {
+    let crc = 0u32
+    for i in 0..page.len {
+        // The checksum's own four bytes count as zero.
+        let b = if i >= 22 && i < 26 { 0u32 } else { page[i].to_u32() }
+        crc = crc ^ (b << 24u32)
+        for _ in 0..8 { crc = if (crc >> 31u32) == 1u32 { (crc << 1u32) ^ 0x04c11db7u32 } else { crc << 1u32 } }
+    }
+    crc
+}
+priv fn le32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8u32) | (b[at + 2].to_u32() << 16u32) | (b[at + 3].to_u32() << 24u32)
+}
+priv fn is_page(b: [u8], at: u64) -> bool { b[at] == 'O' && b[at + 1] == 'g' && b[at + 2] == 'g' && b[at + 3] == 'S' }
+
+/// Reads one page if all of it is here.
+priv fn Ogg.page(mut o: Ogg) -> bool {
+    loop {
+        let have = o.buf.len()
+        while o.at + 4 <= have && !is_page(o.buf, o.at) { o.at += 1 }
+        let p = o.at
+        if p + 27 > have { return false }
+        let segs = o.buf[p + 26].to_u64()
+        if p + 27 + segs > have { return false }
+        let body = 0u64
+        for i in 0..segs { body += o.buf[p + 27 + i].to_u64() }
+        let end = p + 27 + segs + body
+        if end > have { return false }
+        if ogg_crc(o.buf[p..end]) != le32(o.buf, p + 22) {
+            // "OggS" inside audio data, or a damaged page: keep looking.
+            o.at += 1
+            o.whole = false
+            continue
+        }
+        let flags = o.buf[p + 5]
+        let lo = le32(o.buf, p + 6).to_u64()
+        let hi = le32(o.buf, p + 10).to_u64()
+        let granule: Option<u64> = if hi == 0xffffffff { .None } else { .Some((hi << 32) | lo) }
+        if (flags & 1u8) == 0u8 { o.part.clear(); o.whole = true }
+        let from = p + 27 + segs
+        let first = o.ready.len()
+        for i in 0..segs {
+            let n = o.buf[p + 27 + i].to_u64()
+            o.part.push_bytes(o.buf[from..from + n])
+            from += n
+            if n < 255 {
+                if o.whole { o.ready.push(Packet { data: o.part.clone(), granule: .None, last: false }) }
+                o.part.clear()
+                o.whole = true
+            }
+        }
+        let n = o.ready.len()
+        if n > first {
+            o.ready[n - 1].granule = granule
+            o.ready[n - 1].last = (flags & 4u8) != 0u8
+        }
+        o.at = end
+        return true
+    }
+}
+
+/// The next packet, or none until more bytes are fed.
+pub fn Ogg.next(mut o: Ogg) -> Option<Packet> {
+    while o.taken == o.ready.len() {
+        o.ready.clear()
+        o.taken = 0
+        if !o.page() { return .None }
+    }
+    let p = o.ready[o.taken].clone()
+    o.taken += 1
+    .Some(p)
+}

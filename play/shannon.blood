@@ -1,0 +1,122 @@
+/// The Shannon stream cipher with its built-in MAC, which wraps every access point packet.
+namespace strum.play
+
+const SHN_INIT: u32 = 0x6996c53au32
+
+pub struct Shannon {
+    priv r: [u32; 16] = [0u32; 16]
+    priv crc: [u32; 16] = [0u32; 16]
+    priv saved: [u32; 16] = [0u32; 16]
+    priv konst: u32 = SHN_INIT
+    priv sbuf: u32 = 0u32
+    priv mbuf: u32 = 0u32
+    /// Unused bits left in `sbuf`, 0 when the last word was whole.
+    priv nbuf: u32 = 0u32
+}
+
+priv fn shn_s1(x: u32) -> u32 {
+    let w = x ^ (x.rotate_left(5u32) | x.rotate_left(7u32))
+    w ^ (w.rotate_left(19u32) | w.rotate_left(22u32))
+}
+priv fn shn_s2(x: u32) -> u32 {
+    let w = x ^ (x.rotate_left(7u32) | x.rotate_left(22u32))
+    w ^ (w.rotate_left(5u32) | w.rotate_left(19u32))
+}
+
+priv fn Shannon.cycle(mut c: Shannon) {
+    let t = shn_s1(c.r[12] ^ c.r[13] ^ c.konst) ^ c.r[0].rotate_left(1u32)
+    for i in 1..16 { c.r[i - 1] = c.r[i] }
+    c.r[15] = t
+    let u = shn_s2(c.r[2] ^ c.r[15])
+    c.r[0] = c.r[0] ^ u
+    c.sbuf = u ^ c.r[8] ^ c.r[12]
+}
+
+priv fn Shannon.load(mut c: Shannon, key: [u8]) {
+    let at = 0u64
+    while at < key.len {
+        let w = 0u32
+        for i in 0..4 { if at + i < key.len { w = w | (key[at + i].to_u32() << (8 * i).to_u32()) } }
+        c.r[13] = c.r[13] ^ w
+        c.cycle()
+        at += 4
+    }
+    c.r[13] = c.r[13] ^ key.len.to_u32()
+    c.cycle()
+    c.crc = c.r
+    for _ in 0..16 { c.cycle() }
+    for i in 0..16 { c.r[i] = c.r[i] ^ c.crc[i] }
+}
+
+pub fn Shannon.new(key: [u8]) -> Shannon {
+    let c = Shannon {}
+    c.r[0] = 1u32
+    c.r[1] = 1u32
+    for i in 2..16 { c.r[i] = c.r[i - 1] + c.r[i - 2] }
+    c.load(key)
+    c.konst = c.r[0]
+    c.saved = c.r
+    c
+}
+
+/// Starts a packet: `n` is its number, sent big-endian.
+pub fn Shannon.nonce(mut c: Shannon, n: u32) {
+    c.r = c.saved
+    c.konst = SHN_INIT
+    let b = be32(n)
+    c.load(b)
+    c.konst = c.r[0]
+    c.nbuf = 0u32
+}
+
+priv fn Shannon.mac_word(mut c: Shannon, w: u32) {
+    let t = c.crc[0] ^ c.crc[2] ^ c.crc[15] ^ w
+    for i in 1..16 { c.crc[i - 1] = c.crc[i] }
+    c.crc[15] = t
+    c.r[13] = c.r[13] ^ w
+}
+
+/// Works in place. The plain bytes go into the MAC either way.
+priv fn Shannon.run(mut c: Shannon, mut data: [u8], sealing: bool) {
+    for i in 0..data.len {
+        if c.nbuf == 0u32 {
+            c.cycle()
+            c.mbuf = 0u32
+            c.nbuf = 32u32
+        }
+        let at = 32u32 - c.nbuf
+        let out = data[i] ^ ((c.sbuf >> at) & 255u32).to_u8()
+        let plain = if sealing { data[i] } else { out }
+        c.mbuf = c.mbuf | (plain.to_u32() << at)
+        data[i] = out
+        c.nbuf -= 8u32
+        if c.nbuf == 0u32 {
+            let m = c.mbuf
+            c.mac_word(m)
+        }
+    }
+}
+pub fn Shannon.seal(mut c: Shannon, mut data: [u8]) { c.run(mut data, true) }
+pub fn Shannon.open(mut c: Shannon, mut data: [u8]) { c.run(mut data, false) }
+
+/// Ends the packet and returns its MAC.
+pub fn Shannon.mac(mut c: Shannon) -> [u8; 4] {
+    if c.nbuf != 0u32 {
+        let m = c.mbuf
+        c.mac_word(m)
+    }
+    c.cycle()
+    c.r[13] = c.r[13] ^ SHN_INIT ^ (c.nbuf << 3u32)
+    c.nbuf = 0u32
+    for i in 0..16 { c.r[i] = c.r[i] ^ c.crc[i] }
+    for _ in 0..17 { c.cycle() }
+    let s = c.sbuf
+    [(s & 255u32).to_u8(), ((s >> 8u32) & 255u32).to_u8(), ((s >> 16u32) & 255u32).to_u8(), (s >> 24u32).to_u8()]
+}
+
+pub fn be32(n: u32) -> [u8; 4] {
+    [(n >> 24u32).to_u8(), ((n >> 16u32) & 255u32).to_u8(), ((n >> 8u32) & 255u32).to_u8(), (n & 255u32).to_u8()]
+}
+pub fn read_be32(b: [u8], at: u64) -> u32 {
+    (b[at].to_u32() << 24u32) | (b[at + 1].to_u32() << 16u32) | (b[at + 2].to_u32() << 8u32) | b[at + 3].to_u32()
+}
