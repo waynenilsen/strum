@@ -65,12 +65,15 @@ pub enum Msg {
     Wake
     Settle(u64)
     ToastDone(u64)
+    SignOut
     Quit
 }
 
 /// What a reply is for, so that it lands in the right place.
 pub enum Want {
     Nothing
+    /// A player change, kept in case it has to be sent again to a chosen speaker.
+    Told(strum.wire.Call)
     Player
     Queue
     Speakers
@@ -83,10 +86,14 @@ pub enum Want {
     Page(str)
     Search(u64)
     Cover(str)
+    SignOut
 }
 pub struct Ask { pub want: Want, pub call: strum.wire.Call }
 
-pub struct Page { pub card: Card, pub songs: Vec<Song> = [], pub loading: bool = true }
+/// An answer waiting for the next `Wake`.
+pub struct Reply { pub want: Want, pub status: u64, pub body: str }
+
+pub struct Page { pub card: Card, pub songs: Vec<Song> = [], pub loading: bool = true, pub note: str = "" }
 
 pub struct State {
     pub demo: bool = false
@@ -129,7 +136,12 @@ pub struct State {
     pub settling: bool = false
 
     pub covers: Map<str, Cover> = Map.new()
+    /// Covers already asked for, whether or not they've come.
+    pub sought: Map<str, bool> = Map.new()
     pub asks: Vec<Ask> = []
+    pub inbox: Vec<Reply> = []
+    /// What was to play when Spotify had no active speaker; it goes to the next one chosen.
+    pub pending: Option<strum.wire.Call> = .None
 }
 
 pub fn State.position(s: State) -> u64 {

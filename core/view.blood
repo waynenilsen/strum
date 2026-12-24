@@ -58,7 +58,7 @@ pub fn cover(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32, radiu
     v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: v.style(st) }) { mut v =>
         match have {
             .Some(c) => v.image("img", ui.Size { w: side, h: side }, c.image)
-            .None => icon(mut v, "none", .Note, side * 0.4, rgb(DIM))
+            .None => v.row("mid", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v => icon(mut v, "none", .Note, side * 0.4, rgb(DIM)) }
         }
     }
 }
@@ -181,6 +181,16 @@ priv fn library(mut v: ui.View<Msg>, s: State, w: f32) {
     heading(mut v, "h2", "Saved songs")
     if s.saved.is_empty() { note(mut v, "none", "No saved songs", "Tap the heart on a song to keep it here.") }
     songs(mut v, s, "saved", .Saved)
+    if !s.demo {
+        v.row("outwrap", ui.Box { pad: ui.Insets.xy(20.0, 26.0) }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(LINE)), corners: .Capsule })
+            v.row("out", ui.Box { w: .Hug, h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(22.0, 0.0), style: st }) { mut v =>
+                v.text("t", "Sign out of Spotify", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(rgb(INK)) }))
+            }
+            v.on_click(.SignOut)
+            v.describe(0, "Sign out of Spotify")
+        }
+    }
 }
 
 priv fn page(mut v: ui.View<Msg>, s: State, p: Page, w: f32) {
@@ -195,7 +205,7 @@ priv fn page(mut v: ui.View<Msg>, s: State, p: Page, w: f32) {
         v.spacer("sp2", .Fill, .Fixed(6.0))
         round(mut v, "play", "Play all", .Play, 64.0, 30.0, rgb(BG), .Some(rgb(ACCENT)), .PlayPage)
     }
-    if p.loading { note(mut v, "wait", "Loading…", "") }
+    if p.loading { note(mut v, "wait", "Loading…", "") } else if !p.note.is_empty() { note(mut v, "note", "No songs to show", p.note) }
     songs(mut v, s, "songs", .Page)
 }
 

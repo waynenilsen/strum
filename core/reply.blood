@@ -1,0 +1,204 @@
+/// Turns Spotify's answers into state. Status 0 stands for a request that never got an answer.
+namespace strum
+
+priv fn some(o: Option<str>) -> str { if o is .Some(x) { x.clone() } else { "" } }
+
+/// The smallest picture still sharp at card size, or else the first.
+priv fn picture(images: Option<Vec<strum.wire.Image>>) -> str {
+    let best = ""
+    let best_w: u64 = 0
+    if images is .Some(all) {
+        for im in all {
+            let w = if im.width is .Some(x) { x } else { 300 }
+            if best.is_empty() || (w >= 250 && (best_w < 250 || w < best_w)) { best = im.url.clone(); best_w = w }
+        }
+    }
+    best
+}
+
+priv fn names(artists: Option<Vec<strum.wire.Artist>>) -> str {
+    let out = ""
+    if artists is .Some(all) {
+        for a in all { if a.name is .Some(n) { out = if out.is_empty() { n.clone() } else { "${out}, ${n}" } } }
+    }
+    out
+}
+
+/// `t` as a song, or none for what can't be played: a removed track or a file on someone's computer.
+pub fn song_of(t: strum.wire.Track) -> Option<Song> {
+    let uri = some(t.uri)
+    if uri.is_empty() || uri.starts_with("spotify:local:") { return .None }
+    let s = Song { uri, title: some(t.name), artist: names(t.artists), ms: if t.duration_ms is .Some(ms) { ms } else { 0 } }
+    if t.album is .Some(al) { s.album = some(al.name); s.art = picture(al.images) }
+    .Some(s)
+}
+
+priv fn album_card(a: strum.wire.Album) -> Card {
+    Card { uri: some(a.uri), id: some(a.id), title: some(a.name), sub: names(a.artists), art: picture(a.images), is_album: true }
+}
+
+priv fn playlist_card(p: strum.wire.Playlist) -> Card {
+    let by = if p.owner is .Some(o) { some(o.display_name) } else { "" }
+    Card { uri: some(p.uri), id: some(p.id), title: some(p.name), sub: if by.is_empty() { "Playlist" } else { by }, art: picture(p.images) }
+}
+
+priv fn entries(body: str) -> Vec<Song> fails { std.json.Bad } {
+    let e = std.json.decode<strum.wire.Entries>(body)?
+    let out: Vec<Song> = []
+    for x in e.items {
+        if x.item is .Some(t) { if move song_of(t) is .Some(song) { out.push(move song) } }
+        else if x.track is .Some(t) { if move song_of(t) is .Some(song) { out.push(move song) } }
+    }
+    out
+}
+
+priv fn tracks(t: strum.wire.Tracks) -> Vec<Song> {
+    let out: Vec<Song> = []
+    for x in t.items { if x is .Some(tr) { if move song_of(tr) is .Some(song) { out.push(move song) } } }
+    out
+}
+
+/// Asks for each cover not asked for yet.
+priv fn seek_art(mut s: State, songs: Vec<Song>, cards: Vec<Card>) {
+    let urls: Vec<str> = []
+    for x in songs { urls.push(x.art.clone()) }
+    for x in cards { urls.push(x.art.clone()) }
+    for u in urls {
+        if u.is_empty() || s.sought.contains(u) { continue }
+        s.sought.put(u.clone(), true)
+        s.asks.push(Ask { want: .Cover(u.clone()), call: strum.wire.get(u) })
+    }
+}
+
+priv fn now_playing(mut s: State, body: str) fails { std.json.Bad } {
+    let p = std.json.decode<strum.wire.Player>(body)?
+    s.playing = if p.is_playing is .Some(on) { on } else { false }
+    s.base_ms = if p.progress_ms is .Some(ms) { ms } else { 0 }
+    s.at_ns = s.now_ns
+    s.shuffle = if p.shuffle_state is .Some(on) { on } else { false }
+    let mode = some(p.repeat_state)
+    s.repeat = if mode == "track" { .Track } else if mode == "context" { .Context } else { .Off }
+    if p.device is .Some(d) {
+        s.speaker = d.name.clone()
+        if d.volume_percent is .Some(pct) { s.volume = pct.to_f32() / 100.0 }
+    }
+    if p.item is .Some(t) {
+        if move song_of(t) is .Some(song) {
+            let same = if s.song is .Some(old) { old.uri == song.uri } else { false }
+            if !same {
+                if s.song is .Some(_) { s.asks.push(Ask { want: .Queue, call: strum.wire.queue() }) }
+                s.liked = false
+                s.asks.push(Ask { want: .Liked(song.uri.clone()), call: strum.wire.is_saved(song.uri) })
+            }
+            let one: Vec<Song> = [song.clone()]
+            seek_art(mut s, one, [])
+            s.song = .Some(song)
+        }
+    }
+}
+
+priv fn land(mut s: State, want: Want, body: str) fails { std.json.Bad } {
+    match want {
+        .Player => if !s.settling { now_playing(mut s, body)? }
+        .Queue => {
+            let q = std.json.decode<strum.wire.Queue>(body)?
+            let songs: Vec<Song> = []
+            if q.queue is .Some(all) { for t in all { if move song_of(t) is .Some(song) { songs.push(move song) } } }
+            seek_art(mut s, songs, [])
+            if !s.settling { s.queue = songs }
+        }
+        .Speakers => {
+            let d = std.json.decode<strum.wire.Devices>(body)?
+            s.speakers = []
+            for x in d.devices { if x.id is .Some(id) { s.speakers.push(Speaker { id: id.clone(), name: x.name.clone(), active: x.is_active }) } }
+        }
+        .Liked(uri) => {
+            let yes = std.json.decode<Vec<bool>>(body)?
+            let same = if s.song is .Some(x) { x.uri == uri } else { false }
+            if same && yes.len() > 0 { s.liked = yes[0] }
+        }
+        .Recent => {
+            let all = entries(body)?
+            let seen: Map<str, bool> = Map.new()
+            let songs: Vec<Song> = []
+            for x in all { if !seen.contains(x.uri) { seen.put(x.uri.clone(), true); songs.push(x.clone()) } }
+            seek_art(mut s, songs, [])
+            s.recent = songs
+        }
+        .Top => { let songs = tracks(std.json.decode<strum.wire.Tracks>(body)?); seek_art(mut s, songs, []); s.top = songs }
+        .Saved => { let songs = entries(body)?; seek_art(mut s, songs, []); s.saved = songs }
+        .Mixes => {
+            let p = std.json.decode<strum.wire.Playlists>(body)?
+            let cards: Vec<Card> = []
+            for x in p.items { if x is .Some(one) { cards.push(playlist_card(one)) } }
+            seek_art(mut s, [], cards)
+            s.mixes = cards
+        }
+        .Albums => {
+            let p = std.json.decode<strum.wire.SavedAlbums>(body)?
+            let cards: Vec<Card> = []
+            for x in p.items { if x.album is .Some(one) { cards.push(album_card(one)) } }
+            seek_art(mut s, [], cards)
+            s.albums = cards
+        }
+        .Page(uri) => {
+            let card = if s.page is .Some(p) { p.card.clone() } else { return }
+            if card.uri != uri { return }
+            let songs = if card.is_album { tracks(std.json.decode<strum.wire.Tracks>(body)?) } else { entries(body)? }
+            // An album's own track list leaves the album out.
+            if card.is_album { for i in 0..songs.len() { songs[i].art = card.art.clone(); songs[i].album = card.title.clone() } }
+            seek_art(mut s, songs, [])
+            s.page = .Some(Page { card, songs, loading: false })
+        }
+        .Search(no) => {
+            if no != s.query_no { return }
+            let r = std.json.decode<strum.wire.Search>(body)?
+            let songs = if r.tracks is .Some(t) { tracks(t) } else { [] }
+            let cards: Vec<Card> = []
+            if r.albums is .Some(al) { for x in al.items { if x is .Some(one) { cards.push(album_card(one)) } } }
+            if r.playlists is .Some(pl) { for x in pl.items { if x is .Some(one) { cards.push(playlist_card(one)) } } }
+            seek_art(mut s, songs, cards)
+            s.found = songs
+            s.found_cards = cards
+        }
+        .Nothing | .Told(_) | .Cover(_) | .SignOut => {}
+    }
+}
+
+/// Lands one answer. A failure is only worth a message when something was tapped for it.
+pub fn State.reply(mut s: State, want: Want, status: u64, body: str, mut cmds: ui.Cmds<Msg>) {
+    if status >= 200 && status < 300 {
+        // 204 is Spotify's "nothing is playing".
+        if body.is_empty() { return }
+        try { land(mut s, want, body)? } catch { std.json.Bad { .. } => s.say("Spotify sent something Strum can't read", mut cmds) }
+        return
+    }
+    let tapped = want is .Nothing || want is .Told(_) || want is .Page(_) || want is .Search(_)
+    if want is .Told(call) {
+        if status == 404 {
+            if call.path == "/me/player/play" { s.pending = .Some(call.clone()) }
+            s.playing = false
+            s.settling = false
+            s.player_open = true
+            s.sheet = .Speakers
+            s.asks.push(Ask { want: .Speakers, call: strum.wire.devices() })
+            s.say("Choose where to play", mut cmds)
+            return
+        }
+        // The screen already shows the change, so go back to what's really so.
+        s.settling = false
+        s.asks.push(Ask { want: .Player, call: strum.wire.player() })
+    }
+    if want is .Page(uri) {
+        let card = if s.page is .Some(p) { p.card.clone() } else { Card {} }
+        if card.uri == uri {
+            s.page = .Some(Page { card, songs: [], loading: false, note: if status == 403 || status == 404 { "Spotify only shows apps the songs in playlists you own. You can still play it." } else { "Spotify couldn’t be reached. Go back and try again." } })
+        }
+        return
+    }
+    if !tapped { return }
+    s.say(if status == 0 { "Can’t reach Spotify" }
+        else if status == 403 { "Spotify doesn’t allow that here" }
+        else if status == 429 { "Spotify asks to slow down. Try again soon." }
+        else { "Spotify had a problem (${status})" }, mut cmds)
+}

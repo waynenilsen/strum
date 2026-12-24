@@ -1,0 +1,65 @@
+namespace strum
+
+const TRACK: str = r#"{"name":"T","uri":"spotify:track:1","duration_ms":200000,"artists":[{"name":"A"},{"name":"B"}],"album":{"name":"Al","images":[{"url":"big","width":640,"height":640},{"url":"mid","width":300,"height":300},{"url":"small","width":64,"height":64}]}}"#
+
+priv fn land_on(mut s: State, want: Want, status: u64, body: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    s.reply(want, status, body, mut cmds)
+}
+
+test "what's playing lands, with its cover and whether it's saved asked for" {
+    let s = State { now_ns: 5_000_000_000 }
+    land_on(mut s, .Player, 200, "{\"device\":{\"id\":\"d\",\"name\":\"Phone\",\"is_active\":true,\"volume_percent\":40},\"repeat_state\":\"track\",\"shuffle_state\":true,\"progress_ms\":1000,\"is_playing\":true,\"item\":${TRACK}}")
+    let .Some(song) = s.song else { assert false; return }
+    assert song.artist == "A, B"
+    assert song.art == "mid"
+    assert s.speaker == "Phone"
+    assert s.repeat == Repeat.Track
+    assert s.asks.len() == 2
+    s.now_ns = 7_000_000_000
+    assert s.position() == 3000
+}
+
+test "an answer from before a change doesn't undo it" {
+    let s = State { settling: true, playing: true }
+    land_on(mut s, .Player, 200, r#"{"is_playing":false}"#)
+    assert s.playing
+}
+
+test "nothing playing is not an error" {
+    let s = State {}
+    land_on(mut s, .Player, 204, "")
+    assert s.toast.is_empty()
+}
+
+test "with no active speaker, the chosen one gets what was tapped" {
+    let s = State {}
+    land_on(mut s, .Told(strum.wire.play("spotify:album:9", [], "")), 404, "{}")
+    assert s.sheet == Sheet.Speakers
+    s.speakers.push(Speaker { id: "d 1", name: "Phone", active: false })
+    s.asks = []
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Speaker(0), mut cmds)
+    assert s.asks.len() == 1
+    assert s.asks[0].call.path == "/me/player/play?device_id=d%201"
+    assert s.asks[0].call.body == r#"{"context_uri":"spotify:album:9"}"#
+}
+
+test "a late search is dropped, and bad data only makes a message" {
+    let s = State { query_no: 4 }
+    let body = "{\"tracks\":{\"items\":[${TRACK},null]}}"
+    land_on(mut s, .Search(3), 200, body)
+    assert s.found.is_empty()
+    land_on(mut s, .Search(4), 200, body)
+    assert s.found.len() == 1
+    land_on(mut s, .Search(4), 200, "nope")
+    assert !s.toast.is_empty()
+}
+
+test "an album's songs take its cover, and a closed playlist says so" {
+    let s = State { page: .Some(Page { card: Card { uri: "u", art: "c", title: "Al", is_album: true } }) }
+    land_on(mut s, .Page("u"), 200, r#"{"items":[{"name":"T","uri":"spotify:track:1"}]}"#)
+    if s.page is .Some(p) { assert p.songs[0].art == "c" }
+    land_on(mut s, .Page("u"), 403, "")
+    if s.page is .Some(p) { assert !p.note.is_empty() }
+}

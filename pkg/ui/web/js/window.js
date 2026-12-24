@@ -141,6 +141,26 @@ export async function openWindow(bytes, width, height, reduced) {
     input: makePlane(1, null),
   }
 
+  // Calls an export of the app's own with the handle, `args`, and `bytes` if there are any.
+  function call(name, args = [], bytes = null) {
+    return guard(() => {
+      if (!bytes) return e[name](handle, ...args)
+      const size = Math.max(1, bytes.byteLength), ptr = alloc(size)
+      try {
+        new Uint8Array(e.memory.buffer, ptr, bytes.byteLength).set(bytes)
+        return e[name](handle, ...args, ptr, bytes.byteLength)
+      } finally { e.blood_free(ptr, size) }
+    })
+  }
+  // The bytes an export writes into a buffer of `room`, copied out.
+  function fetchOut(name, room) {
+    return guard(() => {
+      const ptr = alloc(room)
+      try { return new Uint8Array(e.memory.buffer, ptr, e[name](handle, ptr, room) >>> 0).slice() }
+      finally { e.blood_free(ptr, room) }
+    })
+  }
+
   // Zero-copy view directly into Wasm linear memory. Valid only until the next `step()`,
   // `edit()`, or `close()` call, which may reuse the buffer or detach `memory.buffer` on
   // `memory.grow`. Callers keeping bytes across frames must copy with `.slice()`.
@@ -192,6 +212,7 @@ export async function openWindow(bytes, width, height, reduced) {
   }
 
   return {
+    call, fetchOut,
     get dead() { return dead },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
       const payload = encoder.encode(data)

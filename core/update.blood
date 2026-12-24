@@ -11,7 +11,7 @@ priv fn ask(mut s: State, move want: Want, move call: strum.wire.Call) {
 
 /// Sends a player change, and leaves replies out of the way until Spotify has caught up with it.
 priv fn tell(mut s: State, move call: strum.wire.Call, mut cmds: ui.Cmds<Msg>) {
-    ask(mut s, .Nothing, move call)
+    ask(mut s, .Told(call.clone()), move call)
     s.settle_no += 1
     s.settling = true
     cmds.after(std.time.millis(900), .Settle(s.settle_no))
@@ -68,7 +68,9 @@ priv fn play_from(mut s: State, l: List, at: u64, mut cmds: ui.Cmds<Msg>) {
     tell(mut s, strum.wire.play(context, uris, songs[at].uri), mut cmds)
 }
 
+/// Going back restarts the song unless it had only just begun.
 priv fn skip(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
+    let past = s.position()
     if ahead {
         if s.queue.len() > 0 {
             let q = std.mem.take(mut s.queue)
@@ -83,7 +85,7 @@ priv fn skip(mut s: State, ahead: bool, mut cmds: ui.Cmds<Msg>) {
         s.base_ms = 0
         s.at_ns = s.now_ns
     }
-    tell(mut s, if ahead { strum.wire.next() } else { strum.wire.previous() }, mut cmds)
+    tell(mut s, if ahead { strum.wire.next() } else if past > 3000 { strum.wire.seek(0) } else { strum.wire.previous() }, mut cmds)
 }
 
 pub fn State.refresh(mut s: State) {
@@ -133,7 +135,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { s.page = .None }
         }
         .Play(l, i) => play_from(mut s, l, i, mut cmds)
-        .PlayPage => play_from(mut s, .Page, 0, mut cmds)
+        .PlayPage => {
+            let (uri, empty) = if s.page is .Some(p) { (p.card.uri.clone(), p.songs.is_empty()) } else { return }
+            if empty { tell(mut s, strum.wire.play(uri, [], ""), mut cmds) } else { play_from(mut s, .Page, 0, mut cmds) }
+        }
         .RowDrag(l, i, dx) => s.row_drag = .Some((l, i, dx))
         .RowDrop(l, i, dx) => {
             s.row_drag = .None
@@ -203,12 +208,17 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.speaker = s.speakers[i].name.clone()
             let id = s.speakers[i].id.clone()
             s.sheet = .None
-            tell(mut s, strum.wire.transfer(id), mut cmds)
+            let waiting = std.mem.take(mut s.pending)
+            if move waiting is .Some(call) {
+                tell(mut s, strum.wire.on_device(call, id), mut cmds)
+            } else {
+                tell(mut s, strum.wire.transfer(id), mut cmds)
+            }
         }
         .Query(q) => {
             s.query = move q
             s.query_no += 1
-            if s.demo { demo_search(mut s) } else { cmds.after(std.time.millis(300), .Settle(1_000_000_000 + s.query_no)) }
+            if s.demo { demo_search(mut s) } else if s.query.trim().is_empty() { s.found = []; s.found_cards = [] } else { cmds.after(std.time.millis(300), .Settle(1_000_000_000 + s.query_no)) }
         }
         .Clear => { s.query = ""; s.query_no += 1; s.found = []; s.found_cards = [] }
         .Second => {
@@ -218,7 +228,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Poll => ask(mut s, .Player, strum.wire.player())
-        .Wake => {}
+        .Wake => {
+            let all = std.mem.take(mut s.inbox)
+            for r in all { s.reply(r.want, r.status, r.body, mut cmds) }
+        }
         // Numbers past a billion are searches waiting for the typing to stop.
         .Settle(no) => {
             if no > 1_000_000_000 {
@@ -231,6 +244,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ToastDone(no) => if no == s.toast_no { s.toast = "" }
+        .SignOut => ask(mut s, .SignOut, strum.wire.get(""))
         .Quit => cmds.quit()
     }
 }

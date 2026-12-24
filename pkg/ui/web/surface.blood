@@ -517,6 +517,15 @@ pub fn Surface.step_with<A, Msg: std.Clone + std.Storable>(
 /// Advances the clock monotonically, dispatches one optional host wire event via
 /// `ui.engine.route_event_tick`, steps `app`, and builds the filtered text runs, interactive
 /// controls, portal placements, and frame summary.
+/// Hands the app a message from the page, whatever has the focus or covers the window; step after it to see the change.
+pub fn Surface.send_with<A, Msg: std.Clone + std.Storable>(
+    mut s: Surface<Msg>,
+    mut app: A,
+    move msg: Msg,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, msg, on },
+) { ui.dispatch_with(mut s.win, mut app, move msg, draw, on) }
+
 pub fn Surface.step<A: ui.App<Msg>, Msg: std.Clone>(
     mut s: Surface<Msg>,
     mut app: A,

@@ -1,0 +1,6 @@
+/// The Cloudflare Worker behind the hosted Strum: Spotify sign-in, token refresh and an API proxy.
+Package {
+    name: "strum.edge"
+    deps: [Dep { name: "strum" }]
+    ffi: Ffi { symbols: ["turn"] }
+}

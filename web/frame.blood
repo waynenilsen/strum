@@ -5,14 +5,16 @@ namespace strum.web
 struct Held {
     model: strum.State
     surface: ui.web.Surface<strum.Msg>
+    /// What each request out with the page is for.
+    out: Map<u64, strum.Want>
+    next: u64
 }
 
-/// There's no shell here to declare a timer in, so the page sends this key once and the clock keeps
-/// itself going.
-const CLOCK_KEY: u32 = 0xE000
+/// One request for the page to make. `kind` is `api`, `cover` or `signout`.
+@derive(std.Json) struct Errand { id: u64, kind: str, method: str, path: str, body: str }
+
 
 priv fn draw(s: strum.State, mut v: ui.View<strum.Msg>) {
-    v.key(.Char { ch: CLOCK_KEY }, ui.Mods {}, .Second)
     strum.draw(s, mut v)
 }
 
@@ -30,7 +32,63 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
             model.covers.put("demo:${i}", strum.Cover { image: ui.ImageId.external(slot), tint: strum.tint_of(px) })
         }
     }
-    std.hot.box_new<Held>(Held { model, surface: ui.web.Surface.open<strum.Msg>(width, height, reduced) })
+    std.hot.box_new<Held>(Held { model, surface: ui.web.Surface.open<strum.Msg>(width, height, reduced), out: Map.new(), next: 1 })
+}
+
+/// The page's own events: 0 starts the clock, which then keeps itself going, 1 says an answer has been
+/// handed in, and 2 that it's time to look at the player again. Step after it.
+@export("tell_surface")
+pub fn tell_surface(handle: u64, now_ns: u64, what: u32) {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    s.model.now_ns = now_ns
+    s.surface.send_with(mut s.model, match what { 0 => .Second, 1 => .Wake, _ => .Poll }, draw, on)
+}
+
+/// Swaps the made-up library for the real one, which the page then fetches errand by errand.
+@export("go_live")
+pub fn go_live(handle: u64) {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    s.model = strum.State {}
+    s.model.load()
+}
+
+/// The next errand as JSON, its length returned; 0 when there are none.
+@export("next_errand")
+pub fn next_errand(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    if s.model.asks.is_empty() { return 0 }
+    let .Some(ask) = (try { Option<strum.Ask>.Some { value: s.model.asks.remove(0)? } } catch { std.NotFound { .. } => Option<strum.Ask>.None }) else { return 0u32 }
+    let kind = match ask.want { .Cover(_) => "cover", .SignOut => "signout", _ => "api" }
+    let method = match ask.call.method { .Get => "GET", .Put => "PUT", .Post => "POST", .Delete => "DELETE" }
+    let text = std.json.encode(Errand { id: s.next, kind, method, path: ask.call.path.clone(), body: ask.call.body.clone() })
+    if text.len() > out.len() { return 0 }
+    s.out.put(s.next, ask.want.clone())
+    s.next += 1
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_u32()
+}
+
+/// Hands in an errand's answer; the page then calls `tell_surface`. Status 0 means there was none.
+@export("answer_errand")
+pub fn answer_errand(handle: u64, id: u64, status: u32, body: [u8]) {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let want = try { s.out.get(id)?.clone() } catch { std.NotFound { .. } => return }
+    s.out.remove(id)
+    s.model.inbox.push(strum.Reply { want, status: status.to_u64(), body: std.text.from_utf8_lossy(body) })
+}
+
+/// The page has loaded the cover for `id` as its image `n`; `rgba` is a small copy to take the color from.
+@export("answer_cover")
+pub fn answer_cover(handle: u64, id: u64, n: u32, rgba: [u8]) {
+    let .Some(s) = std.hot.try_box_take<Held>(handle) else { return }
+    defer { std.hot.box_put<Held>(handle, move s) }
+    let want = try { s.out.get(id)?.clone() } catch { std.NotFound { .. } => return }
+    s.out.remove(id)
+    if want is .Cover(url) { s.model.covers.put(url.clone(), strum.Cover { image: ui.ImageId.hosted(n), tint: strum.tint_of(rgba) }); return }
 }
 
 /// Cover `n` as RGBA into `out`, which holds `DEMO_SIDE` squared pixels. Returns the side.

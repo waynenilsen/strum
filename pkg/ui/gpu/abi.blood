@@ -689,6 +689,9 @@ pub fn ExternalSlot.new(n: u32) -> Option<ui.ExternalSlot> {
 /// The image an image box names to sample external slot `slot`.
 pub fn ImageId.external(slot: ui.ExternalSlot) -> ui.ImageId { ui.ImageId { raw: ui.IMAGE_EXTERNAL | slot.raw } }
 
+/// Image `n` (from 1) of a browser host, which holds its own images and so isn't held to `MAX_EXTERNAL`.
+pub fn ImageId.hosted(n: u32) -> ui.ImageId { ui.ImageId { raw: ui.IMAGE_EXTERNAL | n } }
+
 pub fn ImageId.is_external(id: ui.ImageId) -> bool { (id.raw & ui.IMAGE_EXTERNAL) != 0u32 }
 
 /// What a native handle bound to an external slot is (`blood_mac_set_external_texture`'s `kind`).

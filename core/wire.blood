@@ -130,6 +130,10 @@ pub fn is_saved(uri: str) -> Call { get("/me/library/contains?uris=${enc(uri)}")
 pub fn transfer(device: str) -> Call {
     Call { method: .Put, path: "/me/player", body: std.json.encode(Transfer { device_ids: [device.clone()], play: true }) }
 }
+/// A play request, aimed at one speaker.
+pub fn on_device(call: Call, device: str) -> Call {
+    Call { method: call.method, path: "${call.path}?device_id=${enc(device)}", body: call.body.clone() }
+}
 /// Plays `context` (an album or playlist URI) from `track`, or `uris` from it when there's no context.
 pub fn play(context: str, uris: Vec<str>, track: str) -> Call {
     let body = if track.is_empty() {

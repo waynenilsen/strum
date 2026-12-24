@@ -7,7 +7,7 @@ import { STRIDE, QUAD, EV, A11Y_ACT, ROLE } from '../pkg/ui/web/js/abi.js'
 
 const TAU = Math.PI * 2
 const COVERS = 10, SIDE = 320
-const CLOCK_KEY = 0xe000
+const CLOCK = 0, ANSWERED = 1, POLL = 2 // for tell_surface
 const EXTERNAL = 0x80000000
 const PRECISE = 0x00400000
 
@@ -161,13 +161,78 @@ async function readCovers(bytes) {
   return out
 }
 
+// ---- Spotify, through the Worker ------------------------------------------------------------
+// The app says what to ask for; this only carries it. The tokens stay in cookies out of reach here.
+const MINE = { 'x-strum': '1' }
+let renewing = null
+function renew() {
+  // Spotify may replace the refresh token each time, so only one tab and one request may use it.
+  const go = () => fetch('/refresh', { method: 'POST', headers: MINE }).then(r => r.status)
+  renewing ??= (navigator.locks ? navigator.locks.request('strum-refresh', go) : go()).finally(() => { renewing = null })
+  return renewing
+}
+async function ask({ method, path, body }) {
+  const go = () => fetch('/v1' + path, { method, body: body || undefined, headers: body ? { ...MINE, 'content-type': 'application/json' } : MINE })
+  let r = await go()
+  if (r.status === 401) {
+    const got = await renew()
+    if (got === 401) { location.replace('/'); return [0, ''] }
+    if (got >= 300) return [0, '']
+    r = await go()
+  }
+  return [r.status, await r.text()]
+}
+async function loadCover(url) {
+  const load = cors => new Promise((ok, no) => {
+    const im = new Image()
+    if (cors) im.crossOrigin = 'anonymous'
+    im.onload = () => ok(im); im.onerror = () => no(Error('no cover')); im.src = url
+  })
+  const im = await load(true).catch(() => load(false))
+  const c = document.createElement('canvas')
+  c.width = c.height = 48
+  const g = c.getContext('2d', { willReadFrequently: true })
+  g.drawImage(im, 0, 0, 48, 48)
+  let rgba
+  try { rgba = g.getImageData(0, 0, 48, 48).data } catch { rgba = new Uint8Array(48 * 48 * 4).fill(96) }
+  return [im, rgba]
+}
+function bridge(win, covers, tell, send) {
+  let turn = Promise.resolve() // changes go one at a time, in the order they were tapped
+  const reply = (id, status, body) => { win.call('answer_errand', [BigInt(id), status], new TextEncoder().encode(body)); tell(ANSWERED) }
+  async function run(errand) {
+    if (errand.kind === 'signout') { await fetch('/signout', { method: 'POST', headers: MINE }); location.replace('/'); return }
+    if (errand.kind === 'cover') {
+      const [im, rgba] = await loadCover(errand.path)
+      win.call('answer_cover', [BigInt(errand.id), covers.push(im)], rgba)
+      send()
+      return
+    }
+    let got = [0, '']
+    try {
+      if (errand.method === 'GET') got = await ask(errand)
+      else got = await (turn = turn.catch(() => {}).then(() => ask(errand)))
+    } catch { /* offline: status 0 says so */ }
+    reply(errand.id, ...got)
+  }
+  return () => {
+    for (;;) {
+      const bytes = win.fetchOut('next_errand', 65536)
+      if (!bytes.length) return
+      run(JSON.parse(new TextDecoder().decode(bytes))).catch(() => {})
+    }
+  }
+}
+
 // ---- running -------------------------------------------------------------------------------
-export async function start(bytes, stage, canvas, field) {
+export async function start(bytes, stage, canvas, field, live = false) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const covers = await readCovers(bytes)
+  const covers = live ? [] : await readCovers(bytes)
   let w = stage.clientWidth, h = stage.clientHeight, scale = 1, raf = 0, timer = 0, last = null
   const win = await openWindow(bytes, w, h, reduced)
+  if (live) win.call('go_live')
   const ctx = canvas.getContext('2d')
+  let errands = null
   const slow = [] // paint times, for window.strum.stats()
 
   function send(kind = EV.tick, mods = 0, a = 0, b = 0) {
@@ -176,6 +241,7 @@ export async function start(bytes, stage, canvas, field) {
     // The frame's planes point into wasm memory, so it's painted before anything else can step.
     paint(ctx, last, w, h, scale, covers)
     placeField(last)
+    errands?.()
     slow.push(performance.now() - t0); if (slow.length > 600) slow.shift()
     cancelAnimationFrame(raf); clearTimeout(timer); raf = timer = 0
     const wake = last.wakeup
@@ -290,7 +356,15 @@ export async function start(bytes, stage, canvas, field) {
 
   new ResizeObserver(resize).observe(stage)
   resize()
-  send(EV.key, 0, CLOCK_KEY)
+  const tell = what => { win.call('tell_surface', [BigInt(Math.round(performance.now() * 1e6)), what]); send() }
+  tell(CLOCK)
+  if (live) {
+    errands = bridge(win, covers, tell, send)
+    errands()
+    const poll = () => { if (!document.hidden) tell(POLL) }
+    setInterval(poll, 5000)
+    document.addEventListener('visibilitychange', poll)
+  }
   document.fonts?.ready.then(() => { cut.clear(); send() })
 
   window.strum = {
