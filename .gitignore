@@ -1,3 +1,4 @@
 target/
 .blood/
 *.o
+desktop/strum/

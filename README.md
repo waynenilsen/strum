@@ -86,6 +86,20 @@ them apart by app id on Wayland, `strum` and `strum-car`, or on X11 by the insta
 
 `strum --demo` looks around a made-up library without an account or sound; add `--car` for the car screen.
 
+## Trying it in a container
+
+`desktop/` has XFCE with Strum in it, shown in a browser tab by noVNC. It needs Podman or Docker, and a built Strum in
+`desktop/strum`: the program and `libwgpu_native.so` in `strum/lib`, and a script `strum/strum` that starts it with
+`LD_LIBRARY_PATH` set to that folder.
+
+```sh
+sh desktop/run.sh          # prints the address to open; --lan for a phone too, --stop, --forget
+```
+
+On Linux with Podman the sound goes to the computer's own speakers; elsewhere the page plays it, two or three seconds late.
+Links that Strum opens show up on the page, so signing in happens in the browser you already use. Elsewhere than on Linux,
+Spotify's apps may not find Strum in their list of devices, because the container isn't on your network itself.
+
 ## How it's divided
 
 | Folder | What's in it |

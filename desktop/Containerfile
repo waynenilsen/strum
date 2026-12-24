@@ -1,0 +1,16 @@
+# XFCE with Strum in it, shown in a browser. Built and started by run.sh.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      tigervnc-standalone-server novnc python3-websockify socat ffmpeg pulseaudio pulseaudio-utils libpulse0 \
+      xfce4-session xfwm4 xfdesktop4 xfce4-panel xfce4-settings xfce4-terminal dbus dbus-x11 xdg-utils \
+      adwaita-icon-theme fonts-inter fonts-noto-core fonts-dejavu-core x11-xserver-utils \
+      ca-certificates mesa-vulkan-drivers libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 libxcb-randr0 \
+      libharfbuzz0b libfontconfig1 libfreetype6 libasound2t64 \
+    && rm -rf /var/lib/apt/lists/*
+COPY strum /opt/strum
+COPY start.sh server.py index.html open-url /opt/desktop/
+RUN printf '<?xml version="1.0"?><fontconfig><alias><family>sans-serif</family><prefer><family>Inter</family></prefer></alias></fontconfig>' > /etc/fonts/local.conf \
+    && chmod +x /opt/desktop/* /opt/strum/strum && ln -s /opt/strum/strum /usr/local/bin/strum \
+    # What Strum opens in a browser is shown as a link on the page, for the browser you're already signed in with.
+    && ln -s /opt/desktop/open-url /usr/local/bin/xdg-open
+CMD ["/opt/desktop/start.sh"]
