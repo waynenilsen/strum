@@ -1,0 +1,64 @@
+/// The player's connection code against the simulated access point, with no sockets between them.
+namespace strum.sim
+
+priv fn small() -> Sim {
+    let s = Sim { db: Db.new(), now: 1700000000000, seed: [7u8, 9u8], base: "http://x", ap: "x" }
+    s.db.put("user", "ann", std.json.encode(User { id: "ann", name: "Ann", password: "p", premium: true, country: "SE" }))
+    s.db.put("access", "good", std.json.encode(Grant { app: APP.clone(), user: "ann", scopes: "a streaming", expires: 1800000000000 }))
+    s.db.put("access", "weak", std.json.encode(Grant { app: APP.clone(), user: "ann", scopes: "a", expires: 1800000000000 }))
+    s
+}
+/// Passes bytes back and forth until neither side has more to say.
+priv fn talk(mut l: strum.play.Link, mut a: Ap, mut s: Sim) -> Vec<strum.play.News> {
+    let all: Vec<strum.play.News> = []
+    while l.out.len() > 0 || a.out.len() > 0 {
+        let up = std.mem.take(mut l.out)
+        // One byte at a time, since a network may cut anywhere.
+        for i in 0..up.len() { a.feed(mut s, up[i..i + 1]) }
+        let down = std.mem.take(mut a.out)
+        for i in 0..down.len() { for n in l.feed(down[i..i + 1]) { all.push(n.clone()) } }
+    }
+    all
+}
+priv fn random() -> Vec<u8> {
+    let r: Vec<u8> = []
+    for i in 0..111u64 { r.push((i * 37 + 11 & 255).to_u8()) }
+    r
+}
+
+test "sign in with a token, then with the secret it gave" {
+    let s = small()
+    let a = Ap.new()
+    let l = strum.play.Link.new(random(), strum.play.SIM_KEY)
+    assert talk(mut l, mut a, mut s).len() == 1
+    l.login("", "good", false, "device")
+    let news = talk(mut l, mut a, mut s)
+    assert news.len() == 3
+    let .Welcome { user, secret } = news[0] else { assert false; return }
+    assert user == "ann"
+    assert news[1] is .Country("SE")
+    assert news[2] is .Kind("premium")
+    let b = Ap.new()
+    let m = strum.play.Link.new(random(), strum.play.SIM_KEY)
+    let _ = talk(mut m, mut b, mut s)
+    m.login("ann", secret, true, "device")
+    assert talk(mut m, mut b, mut s).len() == 3
+}
+
+test "a token without the streaming scope is refused" {
+    let s = small()
+    let a = Ap.new()
+    let l = strum.play.Link.new(random(), strum.play.SIM_KEY)
+    let _ = talk(mut l, mut a, mut s)
+    l.login("", "weak", false, "device")
+    let news = talk(mut l, mut a, mut s)
+    assert news.len() == 1 && news[0] is .Refused(12)
+}
+
+test "a server that can't prove it's Spotify is dropped" {
+    let s = small()
+    let a = Ap.new()
+    let l = strum.play.Link.new(random(), strum.play.SERVER_KEY)
+    assert talk(mut l, mut a, mut s).len() == 0
+    assert l.over()
+}

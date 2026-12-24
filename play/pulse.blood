@@ -1,0 +1,196 @@
+/// The PulseAudio native protocol, version 13, as a playback client speaks it. PipeWire's
+/// PulseAudio server speaks it too. Bytes in, bytes and news out; the socket is someone else's.
+namespace strum.play
+
+pub const AUDIO_CHANNEL_NONE: u32 = 0xffffffffu32
+
+pub enum Heard {
+    /// The connection is good; open a stream.
+    Ready
+    /// The stream is open and wants `bytes`.
+    Stream { bytes: u64 }
+    Wants { bytes: u64 }
+    /// Someone ended the stream, for instance by unplugging the only sound card.
+    Lost
+    Error(u32)
+}
+
+pub struct Pulse {
+    pub out: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv tag: u32 = 0u32
+    priv opening: u32 = 0xffffffffu32
+    priv channel: u32 = 0u32
+    priv input: u32 = 0u32
+    priv channels: u64 = 2
+    pub live: bool = false
+}
+
+priv struct Tags { b: Vec<u8> }
+priv fn Tags.u32(mut t: Tags, v: u32) { t.b.push('L'); t.b.push_bytes(be32(v)) }
+priv fn Tags.text(mut t: Tags, s: str) { t.b.push('t'); t.b.push_bytes(s); t.b.push(0u8) }
+priv fn Tags.none(mut t: Tags) { t.b.push('N') }
+priv fn Tags.bool(mut t: Tags, v: bool) { t.b.push(if v { '1' } else { '0' }) }
+priv fn Tags.volume(mut t: Tags, channels: u64, v: u32) {
+    t.b.push('v')
+    t.b.push(channels.to_u8())
+    for _ in 0..channels { t.b.push_bytes(be32(v)) }
+}
+priv fn Tags.props(mut t: Tags, all: [(str, str)]) {
+    t.b.push('P')
+    for i in 0..all.len {
+        let (k, v) = all[i]
+        t.text(k)
+        t.u32((v.len() + 1).to_u32())
+        t.b.push('x')
+        t.b.push_bytes(be32((v.len() + 1).to_u32()))
+        t.b.push_bytes(v)
+        t.b.push(0u8)
+    }
+    t.none()
+}
+
+priv fn Pulse.command(mut p: Pulse, cmd: u32) -> Tags {
+    let t = Tags { b: [] }
+    t.u32(cmd)
+    t.u32(p.tag)
+    p.tag += 1u32
+    t
+}
+priv fn Pulse.frame(mut p: Pulse, channel: u32, body: [u8]) {
+    p.out.push_bytes(be32(body.len.to_u32()))
+    p.out.push_bytes(be32(channel))
+    p.out.push_bytes([0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    p.out.push_bytes(body)
+}
+priv fn Pulse.send(mut p: Pulse, t: Tags) { p.frame(AUDIO_CHANNEL_NONE, t.b) }
+
+/// Says hello. `cookie` is the 256 bytes the server shares with this user's programs.
+pub fn Pulse.new(cookie: [u8]) -> Pulse {
+    let p = Pulse {}
+    let t = p.command(8u32)
+    t.u32(13u32)
+    t.b.push('x')
+    t.b.push_bytes(be32(256u32))
+    for i in 0..256u64 { t.b.push(if i < cookie.len { cookie[i] } else { 0u8 }) }
+    p.send(t)
+    let n = p.command(9u32)
+    n.props([("application.name", "Strum"), ("application.id", "strum"), ("application.icon_name", "strum")])
+    p.send(n)
+    p
+}
+
+/// PulseAudio's volumes are cubic, which is what a volume slider should feel like.
+priv fn level(v: f32) -> u32 { (std.num.clamp(v, 0.0f32, 1.0f32) * 65536.0f32).to_u32() }
+
+/// Opens a stream of 32-bit float samples, holding half a second.
+pub fn Pulse.open(mut p: Pulse, rate: u64, channels: u64, volume: f32, paused: bool) {
+    p.live = false
+    p.channels = channels
+    p.opening = p.tag
+    let second = (rate * channels * 4).to_u32()
+    let t = p.command(3u32)
+    t.b.push('a')
+    t.b.push(5u8)
+    t.b.push(channels.to_u8())
+    t.b.push_bytes(be32(rate.to_u32()))
+    t.b.push('m')
+    t.b.push(channels.to_u8())
+    // Vorbis's own channel order, in PulseAudio's names.
+    let map: Vec<u8> = match channels {
+        1 => [0u8]
+        2 => [1u8, 2u8]
+        3 => [1u8, 3u8, 2u8]
+        4 => [1u8, 2u8, 5u8, 6u8]
+        5 => [1u8, 3u8, 2u8, 5u8, 6u8]
+        6 => [1u8, 3u8, 2u8, 5u8, 6u8, 7u8]
+        _ => { let m: Vec<u8> = []; for i in 0..channels { m.push((12 + i).to_u8()) }; m }
+    }
+    t.b.push_bytes(map)
+    t.u32(AUDIO_CHANNEL_NONE)
+    t.none()
+    t.u32(AUDIO_CHANNEL_NONE)
+    t.bool(paused)
+    t.u32(second / 2u32)
+    t.u32(second / 10u32)
+    t.u32(second / 8u32)
+    t.u32(0u32)
+    t.volume(channels, level(volume))
+    // No remix, format, rate, channel or move limits; not muted; the latency above is the whole of it.
+    for on in [false, false, false, false, false, false, false, false, true] { t.bool(on) }
+    t.props([("media.name", "Music"), ("media.role", "music"), ("application.name", "Strum")])
+    p.send(t)
+}
+priv fn Pulse.poke(mut p: Pulse, cmd: u32) { let t = p.command(cmd); t.u32(p.channel); p.send(t) }
+pub fn Pulse.pause(mut p: Pulse, on: bool) {
+    let t = p.command(41u32)
+    t.u32(p.channel)
+    t.bool(on)
+    p.send(t)
+}
+/// Forgets everything written and not yet heard.
+pub fn Pulse.flush(mut p: Pulse) { p.poke(42u32) }
+/// Plays what's there, however little.
+pub fn Pulse.trigger(mut p: Pulse) { p.poke(43u32) }
+pub fn Pulse.close(mut p: Pulse) { p.live = false; p.poke(4u32) }
+pub fn Pulse.loud(mut p: Pulse, v: f32) {
+    let t = p.command(37u32)
+    t.u32(p.input)
+    t.volume(p.channels, level(v))
+    p.send(t)
+}
+pub fn Pulse.play(mut p: Pulse, samples: [f32]) {
+    let b: Vec<u8> = []
+    b.reserve(samples.len * 4)
+    for i in 0..samples.len {
+        let u = samples[i].to_bits()
+        b.push((u & 255u32).to_u8())
+        b.push(((u >> 8) & 255u32).to_u8())
+        b.push(((u >> 16) & 255u32).to_u8())
+        b.push((u >> 24).to_u8())
+    }
+    p.frame(p.channel, b)
+}
+
+priv fn number(b: [u8], mut at: u64) -> u32 {
+    if at + 5 > b.len || b[at] != 'L' { at = b.len; return 0u32 }
+    let v = read_be32(b, at + 1)
+    at += 5
+    v
+}
+
+pub fn Pulse.feed(mut p: Pulse, bytes: [u8]) -> Vec<Heard> {
+    p.inbox.push_bytes(bytes)
+    let news: Vec<Heard> = []
+    loop {
+        let have = p.inbox.len()
+        if have < 20 { break }
+        let size = read_be32(p.inbox.view_of(), 0).to_u64()
+        if size > 1048576 { news.push(.Lost); p.inbox.clear(); break }
+        if have < 20 + size { break }
+        let channel = read_be32(p.inbox.view_of(), 4)
+        let b = p.inbox.view_of()[20..20 + size].to_vec()
+        p.inbox.consume(20 + size)
+        if channel != AUDIO_CHANNEL_NONE { continue }
+        let at = 0u64
+        let cmd = number(b, mut at)
+        let tag = number(b, mut at)
+        if cmd == 0u32 { news.push(.Error(number(b, mut at))) }
+        else if cmd == 2u32 {
+            if tag == 1u32 { news.push(.Ready) }
+            else if tag == p.opening {
+                p.channel = number(b, mut at)
+                p.input = number(b, mut at)
+                p.live = true
+                news.push(.Stream { bytes: number(b, mut at).to_u64() })
+            }
+        } else if cmd == 61u32 || cmd == 64u32 {
+            let which = number(b, mut at)
+            if p.live && which == p.channel {
+                if cmd == 61u32 { news.push(.Wants { bytes: number(b, mut at).to_u64() }) }
+                else { p.live = false; news.push(.Lost) }
+            }
+        }
+    }
+    news
+}

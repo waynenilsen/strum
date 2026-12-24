@@ -1,0 +1,183 @@
+/// What the threads share: orders going out from the screen, tracks on their way to the speaker,
+/// and news coming back. Each thread sleeps until its bell rings.
+namespace strum.live
+
+/// Wakes a thread that is waiting on file descriptors.
+pub struct Bell { priv rung: std.os.Fd, priv heard: std.os.Fd }
+priv fn Bell.new() -> Bell needs { std.sys.Unix } fails { std.sys.IoError } {
+    let (rung, heard) = std.sys.Unix.pair_nonblocking()?
+    Bell { rung: move rung, heard: move heard }
+}
+pub fn Bell.ring(b: Bell) needs { std.sys.Net } {
+    // Full means it's ringing already.
+    std.sys.Net.send(b.rung, [1u8]) ?? ()
+}
+/// Readable when it has rung.
+pub fn Bell.fd(b: Bell) -> i32 { b.heard.borrow().raw_fd() }
+pub fn Bell.hush(b: Bell) needs { std.sys.Net } {
+    let junk = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(b.heard, mut junk, 4096) ?? 0
+}
+priv fn Bell.close(move b: Bell) needs { std.sys.Net } {
+    let Bell { rung, heard } = move b
+    std.sys.Net.close(move rung) ?? ()
+    std.sys.Net.close(move heard) ?? ()
+}
+
+/// A stretch of a track's audio, decrypted.
+@derive(std.Default)
+pub struct Piece {
+    pub data: Vec<u8>
+    /// Only the headers matter: what follows comes from elsewhere in the file.
+    pub headers: bool = false
+}
+
+/// One track on its way to the speaker.
+@derive(std.Default)
+pub struct Reel {
+    /// Tells this playing of the track from every other.
+    pub no: u64 = 0
+    pub uri: str = ""
+    pub from_ms: u64 = 0
+    pub pieces: Vec<Piece> = []
+    pub held: u64 = 0
+    /// Everything has been loaded.
+    pub whole: bool = false
+}
+
+pub enum Event {
+    /// Where the playing track is, as of now.
+    At { uri: str, ms: u64, playing: bool }
+    /// The next track has begun by itself.
+    Turned { uri: str }
+    /// The last track finished and nothing followed.
+    Over
+    /// This track can't be played.
+    Bad { uri: str, why: str }
+    /// Something is wrong with the connection or the speaker; playing has stopped.
+    Trouble(str)
+    /// Spotify wants a separate sign-in before this computer can play.
+    Allow
+    SignedIn
+    SignedOut(str)
+}
+
+/// A web request for one of the workers.
+pub struct Job { pub no: u64, pub method: str, pub url: str, pub body: str = "", pub token: bool = true }
+pub struct Done { pub no: u64, pub status: u64, pub body: Vec<u8> }
+
+pub struct Desk {
+    pub quit: bool = false
+    pub session: Session = Session {}
+    /// One thread is fetching a new access token; others wait for it.
+    pub renewing: bool = false
+    pub cur: Reel = Reel {}
+    pub after: Reel = Reel {}
+    pub next: str = ""
+    pub count: u64 = 0
+    pub playing: bool = false
+    pub volume: f32 = 0.8f32
+    pub events: Vec<Event> = []
+    pub done: Vec<Done> = []
+}
+
+pub struct Live {
+    /// Where a simulated Spotify is, or empty for the real one.
+    pub sim: str
+    pub path: str
+    /// Where the sound server listens, and where its shared secret may be.
+    pub speaker: str
+    pub cookies: Vec<str>
+    pub desk: std.sync.Mutex<Desk>
+    pub screen: Bell
+    pub load: Bell
+    pub air: Bell
+    pub jobs: std.sync.Channel<Job>
+}
+
+pub fn Live.new(sim: str, path: str, move session: Session) -> Live needs { std.sys.Unix, std.sys.Net, std.sys.Env } fails { std.sys.IoError } {
+    let screen = Bell.new()?
+    errdefer screen.close()
+    let load = Bell.new()?
+    errdefer load.close()
+    let air = Bell.new()?
+    Live {
+        sim: sim.clone(), path: path.clone(), speaker: speaker_path(), cookies: cookie_paths(), desk: std.sync.Mutex.new<Desk>(Desk { session: move session })
+        screen: move screen, load: move load, air: move air, jobs: std.sync.Channel.new<Job>(0)
+    }
+}
+pub fn Live.close(move l: Live) needs { std.sys.Net } {
+    let Live { desk, screen, load, air, jobs, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move desk)
+    screen.close()
+    load.close()
+    air.close()
+    std.sync.Channel.release(move jobs)
+}
+/// Asks every thread to finish.
+pub fn Live.quit(l: Live) needs { std.sys.Net } {
+    l.desk.with { mut d => d.quit = true }
+    std.sync.Channel.close(l.jobs)
+    l.load.ring()
+    l.air.ring()
+}
+
+/// The address of `path` on one of Spotify's hosts, or on the simulator standing in for it.
+pub fn Live.at(l: Live, host: str, path: str) -> str {
+    if l.sim.is_empty() { "https://${host}${path}" } else { "${l.sim}/${host}${path}" }
+}
+/// The same for a whole address, such as a cover's.
+pub fn Live.through(l: Live, url: str) -> str {
+    if l.sim.is_empty() || !url.starts_with("https://") { url.clone() } else { "${l.sim}/${url[8..url.len()]}" }
+}
+
+pub fn Live.tell(l: Live, move e: Event) needs { std.sys.Net } {
+    l.desk.with { mut d => d.events.push(move e) }
+    l.screen.ring()
+}
+/// Everything that has happened since last asked.
+pub fn Live.news(l: Live) -> (Vec<Event>, Vec<Done>) needs { std.sys.Net } {
+    l.screen.hush()
+    l.desk.with { mut d => (std.mem.take(mut d.events), std.mem.take(mut d.done)) }
+}
+
+// --- What the screen asks for ---
+
+/// Hands a web request to whichever worker is free.
+pub fn Live.ask(l: Live, move j: Job) { let _ = l.jobs.send(move j) }
+
+/// Plays `uri` from `ms`, then `next` unless it's empty.
+pub fn Live.play(l: Live, uri: str, ms: u64, next: str) needs { std.sys.Net } {
+    l.desk.with { mut d =>
+        d.count += 1
+        d.cur = Reel { no: d.count, uri: uri.clone(), from_ms: ms }
+        d.after = Reel {}
+        d.next = next.clone()
+        d.playing = true
+    }
+    l.load.ring()
+    l.air.ring()
+}
+pub fn Live.follow(l: Live, next: str) needs { std.sys.Net } {
+    l.desk.with { mut d =>
+        d.next = next.clone()
+        if d.after.uri != next { d.after = Reel {} }
+    }
+    l.load.ring()
+}
+pub fn Live.pause(l: Live, on: bool) needs { std.sys.Net } {
+    l.desk.with { mut d => d.playing = !on }
+    l.air.ring()
+}
+pub fn Live.loud(l: Live, v: f32) needs { std.sys.Net } {
+    l.desk.with { mut d => d.volume = v }
+    l.air.ring()
+}
+/// Lets go of the speaker and the track.
+pub fn Live.stop(l: Live) needs { std.sys.Net } {
+    l.desk.with { mut d => d.count += 1; d.cur = Reel {}; d.after = Reel {}; d.next = ""; d.playing = false }
+    l.load.ring()
+    l.air.ring()
+}
+
+pub fn nap(d: std.time.Duration) needs { std.tasks.Tasks } { std.tasks.sleep(d) ?? () }

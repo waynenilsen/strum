@@ -1,0 +1,50 @@
+/// The threads that carry the screen's web requests.
+namespace strum.live
+
+priv fn request(method: str, url: str, body: str, token: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let r = match method {
+        "PUT" => http.ClientRequest.put(url),
+        "POST" => http.ClientRequest.post(url),
+        "DELETE" => http.ClientRequest.delete(url),
+        _ => http.ClientRequest.get(url),
+    }
+    if !token.is_empty() { r = r.with_bearer(token)? }
+    if !body.is_empty() { r = r.with_json_body(body) }
+    else if method == "PUT" || method == "POST" { r = r.with_header("Content-Length", "0")? }
+    r
+}
+
+/// Status 0 stands for no answer.
+priv fn Live.carry(l: Live, j: Job) -> Done needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    let stale = ""
+    for go in 0..4u64 {
+        let token = ""
+        if j.token {
+            token = try { l.access(stale)? } catch {
+                AuthError.Refused { .. } => return Done { no: j.no, status: 401, body: [] },
+                AuthError.Later => return Done { no: j.no, status: 0, body: [] },
+            }
+        }
+        let (status, wait, body) = try {
+            let r = http.Client.execute(request(j.method, l.through(j.url), j.body, token)?)?
+            (r.status.to_u64(), std.num.parse_u64(r.header("retry-after") ?? "1") ?? 1, r.bytes().to_vec())
+        } catch { _ => (0u64, 1u64, Vec.new<u8>()) }
+        let again = j.method == "GET" || status == 429
+        if status == 401 && j.token && go == 0 { stale = token; continue }
+        // Spotify says how long to hold off. Longer than this and the person should hear about it.
+        if status == 429 && wait <= 5 && go < 3 { nap(std.time.millis(wait.to_i64() * 1000)); continue }
+        if again && (status == 0 || status >= 500) && go < 2 { nap(std.time.millis(400)); continue }
+        return Done { no: j.no, status, body }
+    }
+    Done { no: j.no, status: 0, body: [] }
+}
+
+/// One worker: takes jobs until there will be no more.
+pub fn Live.work(l: Live) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    loop {
+        let j = try { l.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let done = l.carry(j)
+        l.desk.with { mut d => d.done.push(move done) }
+        l.screen.ring()
+    }
+}

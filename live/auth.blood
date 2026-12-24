@@ -1,0 +1,228 @@
+/// Signing in: Spotify's authorization code flow with PKCE, with the browser sent back to a port on
+/// this computer. Strum never sees the password.
+namespace strum.live
+
+pub const REDIRECT: str = "http://127.0.0.1:8898/login"
+pub const PORT: u16 = 8898u16
+
+@derive(std.Json) pub struct Session {
+    /// The Spotify app this account signed in through.
+    pub client: str = ""
+    pub access: str = ""
+    pub refresh: str = ""
+    /// Milliseconds since 1970.
+    pub expires: u64 = 0
+    /// This computer, as Spotify knows it.
+    pub device: str = ""
+    /// The account's name and the reusable secret for playback, once it has played.
+    pub user: str = ""
+    pub secret: str = ""
+    /// An access token from a sign-in for playback alone, until it has been used.
+    pub playback: str = ""
+}
+pub fn Session.on(s: Session) -> bool { !s.refresh.is_empty() }
+
+@derive(std.Json) priv struct Tokens { access_token: str, refresh_token: Option<str>, expires_in: Option<u64> }
+@derive(std.Json) priv struct Refusal { error: Option<str>, error_description: Option<str> }
+
+pub enum AuthError {
+    /// Spotify said no, and saying the same again won't help.
+    Refused { why: str }
+    /// It couldn't be reached, or had a problem of its own.
+    Later
+}
+
+/// One attempt at signing in, from the browser opening to the code coming back.
+pub struct Attempt { pub url: str, pub client: str, priv verifier: str, priv state: str }
+
+pub fn wall_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1000000 }
+priv fn chance(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(n)?, .UrlNoPad) }
+pub fn new_device() -> str needs { std.sys.Random } fails { std.os.Errno } { strum.play.hex(std.sys.Random.bytes(20)?) }
+
+pub fn Live.attempt(l: Live, client: str, scopes: str) -> Attempt needs { std.sys.Random } fails { std.os.Errno } {
+    let verifier = chance(48)?
+    let state = chance(16)?
+    let challenge = std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
+    let q = "client_id=${strum.play.enc(client)}&response_type=code&redirect_uri=${strum.play.enc(REDIRECT)}&scope=${strum.play.enc(scopes)}&state=${state}&code_challenge=${challenge}&code_challenge_method=S256"
+    Attempt { url: "${l.at("accounts.spotify.com", "/authorize")}?${q}", client: client.clone(), verifier, state }
+}
+
+pub enum Landing { Code(str), Declined(str), Other }
+/// What the browser's request to this computer says. A request without this attempt's state is ignored:
+/// any page could have sent it.
+pub fn Attempt.landing(a: Attempt, head: str) -> Landing {
+    let words = head.split(" ")
+    if words.len() < 2 || words[0] != "GET" || !words[1].starts_with("/login?") { return .Other }
+    let query = words[1][7..words[1].len()]
+    if field(query, "state") != a.state { return .Other }
+    let code = field(query, "code")
+    if !code.is_empty() { return .Code(code) }
+    let why = field(query, "error")
+    .Declined(if why == "access_denied" { "You chose not to connect Strum." } else { "Spotify refused: ${why}" })
+}
+priv fn field(query: str, name: str) -> str {
+    for part in query.split("&") {
+        if part.starts_with("${name}=") {
+            let out = ""
+            std.enc.push_percent_decode_form_lossy(mut out, part[name.len() + 1..part.len()])
+            return out
+        }
+    }
+    ""
+}
+
+/// Waits on this computer for the browser to come back, up to `seconds` or until told to stop.
+pub fn Live.wait_for_browser(l: Live, a: Attempt, seconds: u64, stop: std.sync.WaitFlag) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, AuthError } {
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(PORT), std.sys.ListenOptions {})?
+    defer std.sys.Net.close(move door) ?? ()
+    let until = wall_ms() + seconds * 1000
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register(mut p, door.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    while wall_ms() < until {
+        if stop.is_set() { fail AuthError.Refused { why: "" } }
+        events.clear()
+        if std.sys.Poll.wait(mut p, mut events, .Some(250000000u64))? == 0 { continue }
+        match visit(a, door) ?? Landing.Other {
+            .Code(code) => return code,
+            .Declined(why) => fail AuthError.Refused { why },
+            .Other => {},
+        }
+    }
+    fail AuthError.Refused { why: "Signing in took too long. Try again." }
+}
+
+/// Answers one browser request.
+priv fn visit(a: Attempt, door: std.os.Fd) -> Landing needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(door)?
+    defer std.sys.Net.close(move fd) ?? ()
+    // A browser may open a connection it never uses, so don't wait on it for long.
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register(mut p, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let got = std.bytes.Bytes.new()
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        events.clear()
+        if std.sys.Poll.wait(mut p, mut events, .Some(1000000000u64))? == 0 { return .Other }
+        if std.sys.Net.recv_upto(fd, mut got, 8192)? == 0 || got.len() > 32768 { return .Other }
+        if std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") { break }
+    }
+    let head = std.text.from_utf8_lossy(got.view_of())
+    let land = a.landing(head.split("\r\n")[0])
+    let (status, words) = match land {
+        .Code(_) => ("200 OK", "You’re signed in. You can close this tab and go back to Strum."),
+        .Declined(_) => ("200 OK", "Strum wasn’t connected. You can close this tab."),
+        .Other => ("404 Not Found", "Nothing here."),
+    }
+    let page = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Strum</title><body style=\"font:18px system-ui;background:#111;color:#eee;display:grid;place-content:center;height:90vh;text-align:center;padding:1rem\">${words}"
+    std.sys.Net.send(fd, "HTTP/1.1 ${status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n${page}")?
+    land
+}
+
+priv fn Live.ask_tokens(l: Live, body: str) -> Tokens needs { http.Client } fails { AuthError } {
+    let (status, reply) = try {
+        let r = http.ClientRequest.post(l.at("accounts.spotify.com", "/api/token"))
+            .with_text_body(body).with_header("Content-Type", "application/x-www-form-urlencoded")?
+        let got = http.Client.execute(r)?
+        (got.status.to_u64(), std.text.from_utf8_lossy(got.bytes()))
+    } catch { _ => fail AuthError.Later }
+    if status == 200 { return try { std.json.decode<Tokens>(reply)? } catch { std.json.Bad { .. } => fail AuthError.Later } }
+    if status >= 500 || status == 429 { fail AuthError.Later }
+    let why = try {
+        let e = std.json.decode<Refusal>(reply)?
+        e.error_description ?? (e.error ?? "")
+    } catch { std.json.Bad { .. } => "" }
+    fail AuthError.Refused { why: "Spotify refused: ${why}" }
+}
+
+/// Trades the browser's code for tokens.
+pub fn Live.finish(l: Live, a: Attempt, code: str, device: str) -> Session needs { http.Client, std.sys.Clock } fails { AuthError } {
+    let t = l.ask_tokens("grant_type=authorization_code&code=${strum.play.enc(code)}&redirect_uri=${strum.play.enc(REDIRECT)}&client_id=${strum.play.enc(a.client)}&code_verifier=${a.verifier}")?
+    Session { client: a.client.clone(), access: t.access_token.clone(), refresh: t.refresh_token ?? "", expires: wall_ms() + (t.expires_in ?? 3600) * 1000, device: device.clone() }
+}
+
+/// An access token good for a minute at least, renewed if need be. `stale` is one Spotify just turned
+/// down. Fails `Refused` once the account has to sign in again.
+pub fn Live.access(l: Live, stale: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Net } fails { AuthError } {
+    let s = Session {}
+    loop {
+        let now = wall_ms()
+        let (have, mine) = l.desk.with { mut d =>
+            let fresh = d.session.expires > now + 60000 && d.session.access != stale
+            if fresh || !d.session.on() { (Option<Session>.Some(d.session.clone()), false) }
+            else if d.renewing { (Option<Session>.None, false) }
+            else { d.renewing = true; (Option<Session>.Some(d.session.clone()), true) }
+        }
+        let .Some(got) = have else { nap(std.time.millis(50)); continue }
+        if !got.on() { fail AuthError.Refused { why: "Not signed in" } }
+        if !mine { return got.access }
+        s = got
+        break
+    }
+    // Whatever happens, let the others go on.
+    defer l.desk.with { mut d => d.renewing = false }
+    let t = try { l.ask_tokens("grant_type=refresh_token&refresh_token=${strum.play.enc(s.refresh)}&client_id=${strum.play.enc(s.client)}")? } catch {
+        AuthError.Refused { why } => {
+            l.sign_out("Spotify has signed you out. Sign in again.")
+            fail AuthError.Refused { why }
+        },
+        AuthError.Later => fail AuthError.Later,
+    }
+    let kept = l.desk.with { mut d =>
+        // Signed out or in again in the meantime: this answer belongs to nobody.
+        if d.session.refresh != s.refresh { return Option<Session>.None }
+        d.session.access = t.access_token.clone()
+        // Each refresh token works once; losing the new one would mean signing in again.
+        if t.refresh_token is .Some(r) { d.session.refresh = r.clone() }
+        d.session.expires = wall_ms() + (t.expires_in ?? 3600) * 1000
+        .Some(d.session.clone())
+    }
+    if kept is .Some(k) { save(l.path, k) ?? () }
+    t.access_token
+}
+
+pub fn Live.sign_in(l: Live, s: Session) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    l.desk.with { mut d => d.session = s.clone() }
+    save(l.path, s)?
+    l.tell(.SignedIn)
+}
+/// Forgets the account, here and on disk. `why` is shown, unless it's empty.
+pub fn Live.sign_out(l: Live, why: str) needs { std.sys.Fs, std.sys.Net } {
+    let left = l.desk.with { mut d =>
+        d.session = Session { client: d.session.client.clone(), device: d.session.device.clone() }
+        d.session.clone()
+    }
+    l.stop()
+    save(l.path, left) ?? ()
+    l.tell(.SignedOut(why.clone()))
+}
+
+/// Where the session is kept, readable by this user only.
+pub fn session_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) { if !d.is_empty() { return "${d}/strum/session.json" } }
+    "${std.sys.Env.var("HOME") ?? "."}/.config/strum/session.json"
+}
+pub fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = path.split("/")
+    let dir = path[0..path.len() - parts[parts.len() - 1].len() - 1]
+    std.sys.Fs.make_dir_all(dir)?
+    let f = std.sys.AtomicFile.create(path, 0o600u32)?
+    let wrote = try { f.write_all(std.json.encode(s))?; true } catch { std.sys.IoError { .. } => false }
+    if wrote { f.commit()? } else { f.abort() }
+}
+pub fn read(path: str) -> Session needs { std.sys.Fs } {
+    try { std.json.decode<Session>(std.text.from_utf8_lossy(std.sys.Fs.read(path)?))? } catch { _ => Session {} }
+}
+/// Keeps a sign-in made only for playback alongside the main one, for the access point to use once.
+pub fn Live.allow(l: Live, s: Session) needs { std.sys.Fs, std.sys.Net } {
+    let now = l.desk.with { mut d =>
+        d.session.playback = s.access.clone()
+        d.session.secret = ""
+        d.session.clone()
+    }
+    save(l.path, now) ?? ()
+    l.tell(.SignedIn)
+}

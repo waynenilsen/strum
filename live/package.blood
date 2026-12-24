@@ -1,0 +1,10 @@
+/// Strum's work off the screen: signing in, talking to Spotify, loading tracks, and sounding them.
+Package {
+    name: "strum.live"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "strum.play" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

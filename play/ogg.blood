@@ -105,3 +105,16 @@ pub fn Ogg.next(mut o: Ogg) -> Option<Packet> {
     o.taken += 1
     .Some(p)
 }
+
+/// The first page in a stretch of a file that has a position: where it starts, and that position.
+pub fn find_page(b: [u8]) -> Option<(u64, u64)> {
+    let i = 0u64
+    while i + 27 <= b.len {
+        if b[i] == 'O' && b[i + 1] == 'g' && b[i + 2] == 'g' && b[i + 3] == 'S' && b[i + 4] == 0u8 && b[i + 5] < 8u8 {
+            let g = le32(b, i + 6).to_u64() | (le32(b, i + 10).to_u64() << 32)
+            if g < 1u64 << 48 { return .Some((i, g)) }
+        }
+        i += 1
+    }
+    .None
+}

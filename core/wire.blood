@@ -5,11 +5,7 @@
 namespace strum.wire
 
 pub const API: str = "https://api.spotify.com/v1"
-pub const AUTHORIZE: str = "https://accounts.spotify.com/authorize"
-pub const TOKEN: str = "https://accounts.spotify.com/api/token"
-pub const REDIRECT: str = "http://127.0.0.1:8898/login"
-pub const REDIRECT_PORT: u16 = 8898
-pub const SCOPES: str = "user-read-private playlist-read-private playlist-read-collaborative user-library-read user-library-modify user-top-read user-read-recently-played user-read-playback-state user-modify-playback-state"
+pub const SCOPES: str = "user-read-private playlist-read-private playlist-read-collaborative user-library-read user-library-modify user-top-read user-read-recently-played user-read-playback-state user-modify-playback-state streaming"
 
 @derive(Copy, Eq, Show)
 pub enum Method { Get, Put, Post, Delete }

@@ -1,12 +1,6 @@
 /// Expected values come from the `shannon` crate, OpenSSL and Python's `pow`.
 namespace strum.play
 
-priv fn hex(b: [u8]) -> str {
-    let out = std.bytes.Bytes.new()
-    let d = "0123456789abcdef"
-    for i in 0..b.len { out.push_byte(d.byte((b[i] >> 4).to_u64())); out.push_byte(d.byte((b[i] & 15u8).to_u64())) }
-    out.to_str() ?? ""
-}
 priv fn ramp(from: u64, n: u64, step: u64) -> Vec<u8> {
     let v: Vec<u8> = []
     for i in 0..n { v.push(((from + i * step) & 255).to_u8()) }
