@@ -91,6 +91,20 @@ test "an old position is brought up to date" {
     assert s.position() == 1000
 }
 
+test "left to the system, the volume stays full here and only here" {
+    let s = playing(0)
+    s.full = true
+    let _ = told(mut s)
+    says(mut s, snap("t1", "playing", 0))
+    assert s.volume == 1.0 && told(mut s) == "{set_volume,volume:100}"
+    says(mut s, snap("t1", "playing", 0).replace("\"volume\":50", "\"volume\":100"))
+    tap(mut s, .Loud(0.3)); tap(mut s, .SetLoud(0.3))
+    assert s.volume == 1.0 && told(mut s).is_empty()
+    s.here = false
+    tap(mut s, .Loud(0.3))
+    assert s.volume < 0.4
+}
+
 test "pausing, seeking, volume and the modes go straight to Soloist" {
     let s = playing(0)
     tap(mut s, .Toggle)
@@ -474,11 +488,9 @@ test "Soloist stopping leaves the song where it was, to go on from" {
     assert asked(s).contains("\"position_ms\":${at}") && asked(s).contains("[\"t1\"")
 }
 
-test "signing in asks for a whole Client ID, and leads on to setting up" {
-    let s = State { gate: .Start, deck: .Key }
-    tap(mut s, .Client("abc")); tap(mut s, .SignIn)
-    assert !s.gate_note.is_empty() && s.gate == Gate.Start
-    tap(mut s, .Client(" 0123456789abcdef0123456789abcdef ")); tap(mut s, .SignIn)
+test "signing in takes one button, and leads on to setting up" {
+    let s = State { gate: .Start, deck: .Key, client: "0123456789abcdef0123456789abcdef" }
+    tap(mut s, .SignIn)
     assert told(mut s) == "signin 0123456789abcdef0123456789abcdef" && s.gate == Gate.Waiting
     heard(mut s, .Browser("https://x")); assert !s.browser.is_empty()
     heard(mut s, .Failed("No.")); assert s.gate == Gate.Start && s.gate_note == "No."

@@ -719,6 +719,19 @@ static WGPUInstance acquire_instance(void) {
     if (!g_instance) {
         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
         g_instance = wgpuCreateInstance(&idesc);
+        // Strum addition: wgpu hides Vulkan drivers that aren't certified, such as Mesa's PanVK on older Mali
+        // chips. Where there is no other, one of those is better than no window.
+        WGPUInstanceEnumerateAdapterOptions vk = { .backends = WGPUInstanceBackend_Vulkan };
+        if (g_instance && wgpuInstanceEnumerateAdapters(g_instance, &vk, NULL) == 0u) {
+            wgpuInstanceRelease(g_instance);
+            WGPUInstanceExtras extras = {
+                .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras },
+                .backends = WGPUInstanceBackend_Vulkan,
+                .flags = WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter,
+            };
+            idesc.nextInChain = &extras.chain;
+            g_instance = wgpuCreateInstance(&idesc);
+        }
     }
     WGPUInstance instance = g_instance;
     if (instance) g_instance_refs++;

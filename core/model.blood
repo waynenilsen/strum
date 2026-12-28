@@ -118,7 +118,6 @@ pub enum Msg {
     Clear
     More
     Retry
-    Client(str)
     SignIn
     Key(str)
     UseKey
@@ -232,6 +231,7 @@ pub struct State {
     pub wall_ms: i64 = 0
     pub zone: i64 = 0
     pub gate: Gate = .Open
+    /// What Strum signs in as.
     pub client: str = ""
     /// The address for the browser, while waiting for it.
     pub browser: str = ""
@@ -289,6 +289,8 @@ pub struct State {
     pub repeat: Repeat = .Off
     pub liked: bool = false
     pub volume: f32 = 0.6
+    /// The system alone says how loud this computer is: Strum plays at full level here.
+    pub full: bool = false
     pub speaker: str = HERE
     pub speakers: Vec<Speaker> = []
 

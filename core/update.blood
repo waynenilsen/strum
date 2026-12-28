@@ -236,7 +236,7 @@ pub fn State.hear(mut s: State, h: Heard, mut cmds: ui.Cmds<Msg>) {
         .Remote(what) => remote(mut s, what, mut cmds)
         .Unplugged => unplugged(mut s, mut cmds)
         .SignedOut(why) => {
-            let clean = State { gate: .Start, client: s.client.clone(), gate_note: why.clone(), now_ns: s.now_ns, volume: s.volume, deck: s.deck, query_no: s.query_no + 1, settle_no: s.settle_no + 1, start_no: s.start_no + 1 }
+            let clean = State { gate: .Start, client: s.client.clone(), gate_note: why.clone(), now_ns: s.now_ns, volume: s.volume, full: s.full, deck: s.deck, query_no: s.query_no + 1, settle_no: s.settle_no + 1, start_no: s.start_no + 1 }
             for k in s.covers.keys() { clean.covers.put(k.clone(), s.covers.get(k) ?? Cover { image: ui.ImageId.none(), tint: ui.Color.from_rgb(0, 1.0) }); clean.sought.put(k.clone(), true) }
             clean.mine.on = s.mine.on
             clean.mine.begun = s.mine.begun
@@ -448,12 +448,10 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.cut.is_empty() { s.cut = ""; s.load() }
             if s.search_cut { look(mut s) }
         }
-        .Client(t) => { s.client = move t; s.gate_note = "" }
         .SignIn => {
-            let id = s.client.trim().clone()
-            if id.len() != 32 { s.gate_note = "A Client ID is 32 letters and numbers."; return } else { s.gate = .Waiting }
+            s.gate = .Waiting
             s.gate_note = ""
-            s.orders.push(.SignIn(id))
+            s.orders.push(.SignIn(s.client.clone()))
         }
         .Key(k) => { s.key = move k; s.gate_note = "" }
         .KeyPage => s.orders.push(.Page(KEYS))
@@ -515,12 +513,14 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if is_talk(s.lead()) { jump(mut s, ms, true, mut cmds) } else { go_to(mut s, ms, mut cmds) }
         }
         .Loud(f) => {
+            if s.full && s.here { return }
             // A finger moves in steps finer than Spotify's.
             let (was, now) = (percent(s.volume), percent(f))
             s.volume = f
             if s.here && was != now { tell_deck(mut s, deck_loud(now)) }
         }
         .SetLoud(f) => {
+            if s.full && s.here { return }
             s.volume = f
             if s.demo { return }
             if s.here { tell_deck(mut s, deck_loud(percent(f))); quiet(mut s, mut cmds) } else { tell(mut s, strum.wire.volume(percent(f)), mut cmds) }

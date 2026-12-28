@@ -9,10 +9,9 @@ screen, which Strum fetches from Spotify once you agree, starts, drives and stop
 and `ui` packages, with no other libraries.
 What you play is remembered in Blood's own SQLite.
 
-> **Not yet played with a real account.** Signing in and the library have been used with one. Playing has been tested
-> against a stand-in, and against the real Soloist as far as it goes without an account: fetching, unpacking, the key,
-> starting, and waiting to be picked. It needs Premium. Soloist is closed source and Spotify's to hand out, so it isn't in
-> this repository or in what Strum builds.
+> **New to real accounts.** Signing in, setting up Soloist and playing a song have worked with one, on an ARM phone running
+> Linux. The rest of playing has been tested against a stand-in. It needs Premium. Soloist is closed source and Spotify's to
+> hand out, so it isn't in this repository or in what Strum builds.
 
 <p align="center">
   <img src="docs/screenshots/listen.png" width="260" alt="The Listen front page showing half-finished podcasts, new episodes, I have half an hour, Go on with Never played, and the mini-player bar">
@@ -29,6 +28,9 @@ blood build strum.native.main -o target/strum --release --opt s --lto thin
 sh share/install.sh        # to ~/.local
 ```
 
+On ARM, set `BLOOD_CPU` for anything that also has to run on older cores, or it may stop with an illegal instruction there. For a
+Cortex-A55 without dot products, as in the Exynos 850: `BLOOD_CPU="-mcpu=cortex-a55+nodotprod"`.
+
 On Arch and Omamobile, [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) builds a package, for x86_64 or aarch64. It brings
 its own Blood and wgpu-native, by checksum:
 
@@ -38,10 +40,11 @@ cd packaging/arch && makepkg -si
 
 ## Signing in
 
-1. At [developer.spotify.com](https://developer.spotify.com/dashboard), create an app with the redirect URI
-   `http://127.0.0.1:8898/login`, exactly so. Tick "Web API".
-2. If the app belongs to someone else, they add your account under User Management.
-3. Open Strum, type the app's Client ID and press "Sign in with Spotify". Your browser opens; agree there. Strum never sees your password.
+Press "Sign in with Spotify". Your browser opens; agree there. Strum never sees your password.
+
+While Strum's Spotify app is in development mode, Spotify lets in only accounts that its owner has added under User Management.
+To use an app of your own, create one at [developer.spotify.com](https://developer.spotify.com/dashboard) with "Web API" and the
+redirect URI `http://127.0.0.1:8898/login`, exactly so, and start Strum with `STRUM_CLIENT` set to its Client ID.
 
 ### Playing on this computer, once
 
@@ -161,7 +164,7 @@ Run it without arguments for the full list.
 ```sh
 target/strum-sim seed
 target/strum-sim serve &
-STRUM_SPOTIFY=http://127.0.0.1:7777 target/strum     # Client ID 57a3e57a3e57a3e57a3e57a3e57a3e00, account demo, password demo
+STRUM_SPOTIFY=http://127.0.0.1:7777 target/strum     # account demo, password demo
                                                      # Soloist key strum-sim-soloist-key
 target/strum-sim pair demo                           # chooses "Strum" in the listener's Spotify app
 target/strum-sim fault rate-limit 3                  # the next three requests are told to slow down
@@ -173,7 +176,10 @@ Accounts: `demo`, `free` (no Premium) and `outsider` (not on the app's list), ea
 
 - TLS is Blood's own, and hasn't been audited.
 - Upstream Blood ignores touchscreens on Wayland. `pkg/ui/linux/touch_linux.c` adds them: a tap taps, a vertical drag
-  scrolls and flings, a sideways drag reaches the control under it. It compiles but hasn't been run on a touchscreen.
+  scrolls and flings, a sideways drag reaches the control under it. Taps have
+  been tried on a real touchscreen; scrolling, flinging and dragging haven't.
+- With `STRUM_VOLUME=system` Strum plays at full level on this computer and hides its own slider, for phones and desktops
+  whose volume buttons already set each program's level. Otherwise the two multiply, and half of half is very quiet.
 - Web playlists you don't own may be closed to your app; that's Spotify's rule for new apps.
 
 ## License
