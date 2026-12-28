@@ -2,6 +2,9 @@
 namespace strum
 
 const KEYS: str = "https://developer.spotify.com/dashboard/soloist"
+/// What to read before Soloist is fetched: Spotify's page about it, and its terms.
+pub const SOLOIST_PAGE: str = "https://developer.spotify.com/documentation/soloist"
+pub const TERMS_PAGE: str = "https://developer.spotify.com/terms"
 
 /// A row let go this far to the right joins the queue; a cover this far aside changes the song.
 pub const QUEUE_PT: f32 = 88.0
@@ -223,7 +226,7 @@ pub fn State.hear(mut s: State, h: Heard, mut cmds: ui.Cmds<Msg>) {
         .SignedIn => {
             if s.talk.renewing { s.talk.renewing = false; s.talk.blind = false }
             // The rest of setting up follows at once, for whoever hasn't been through it.
-            s.gate = if s.deck is .Key { .Setup } else { .Open }
+            s.gate = if s.deck is .Key || s.deck is .Asking { .Setup } else { .Open }
             s.browser = ""
             s.gate_note = ""
             s.load()
@@ -454,11 +457,14 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Key(k) => { s.key = move k; s.gate_note = "" }
         .KeyPage => s.orders.push(.Page(KEYS))
+        .SoloistPage => s.orders.push(.Page(SOLOIST_PAGE))
+        .TermsPage => s.orders.push(.Page(TERMS_PAGE))
+        .Fetch => if s.deck is .Asking { s.deck = .Fetching; s.deck_note = ""; s.orders.push(.Fetch) }
         .UseKey => {
             let k = s.key.trim().clone()
             if k.len() < 8 || k.contains(" ") { s.gate_note = "That doesn’t look like a key. Copy the whole line."; return }
             s.gate_note = ""
-            s.deck = .Fetching
+            s.deck = .Starting
             s.deck_note = ""
             s.orders.push(.Key(k))
         }

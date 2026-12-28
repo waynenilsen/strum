@@ -186,5 +186,7 @@ pub fn State.deck_at(mut s: State, at: Deck, note: str, mut cmds: ui.Cmds<Msg>) 
         return
     }
     if s.loaded { hold(mut s); s.loaded = false; s.lost = false; s.starting = false; s.waiting = false; s.playing = false }
+    // Nothing plays here until it's answered, so it's asked at once.
+    if at is .Asking && s.here && s.gate is .Open { s.gate = .Setup; s.sheet = .None }
     if s.here && s.pending is .Some(_) && !(at is .Starting) && s.gate is .Open { s.gate = .Setup }
 }

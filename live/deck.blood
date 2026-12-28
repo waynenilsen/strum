@@ -1,4 +1,4 @@
-/// Looking after Soloist, Spotify's own player: fetching it from Spotify, giving it its key, keeping
+/// Looking after Soloist, Spotify's own player: fetching it from Spotify once its listener agrees, giving it its key, keeping
 /// it running, and passing words between it and the screen. Strum never carries a copy of its own;
 /// it isn't Strum's to give away.
 namespace strum.live
@@ -35,6 +35,8 @@ struct Hand {
     wipe: bool = false
     /// The build it has is as new as they come.
     renewed: bool = false
+    /// Its listener said yes to fetching it. That's good until one has arrived, and for no other.
+    agreed: bool = false
 }
 linear struct Cord { fd: std.os.Fd }
 
@@ -90,8 +92,9 @@ fn Live.mind_more(l: Live, mut h: Hand, mut cords: Vec<Cord>) -> Option<u64>
     needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
     l.air.hush()
     let now = wall_ms()
-    let (words, key, again, forget, over) = l.desk.with { mut d =>
-        let got = (std.mem.take(mut d.words), std.mem.take(mut d.key), d.again, d.forget, d.over)
+    let (words, key, fetch, again, forget, over) = l.desk.with { mut d =>
+        let got = (std.mem.take(mut d.words), std.mem.take(mut d.key), d.fetch, d.again, d.forget, d.over)
+        d.fetch = false
         d.again = false
         d.forget = false
         d.over = .None
@@ -102,15 +105,23 @@ fn Live.mind_more(l: Live, mut h: Hand, mut cords: Vec<Cord>) -> Option<u64>
         h.key = key.clone()
         h.fails = 0
         h.until = 0
-        if forget { h.wipe = true }
+        if forget { h.wipe = true; h.agreed = false }
         l.bring_down(mut h, mut cords, now)
     }
+    // Only an answer to what was asked: a second tap mustn't count for the next download.
+    if fetch && h.said is .Asking { h.agreed = true; h.until = 0; if h.leg is .Rest { h.leg = .Look } }
     if again { h.fails = 0; h.until = 0; if h.leg is .Rest { h.leg = .Look } }
     if now < h.until { return .Some(h.until - now) }
     match h.leg {
         .Rest => .None,
         .Look => {
             if h.key.is_empty() && !there(l.keep_at("credentials/api_key")) { l.stage(mut h, .Key, ""); h.leg = .Rest; return .None }
+            if !there(l.bin()) && !h.agreed {
+                // With a key kept from before, there was one, and it has run out.
+                l.stage(mut h, .Asking, if there(l.keep_at("credentials/api_key")) { "Each version of Soloist works for 90 days, and the one on this computer has expired. Playing here needs a new one." } else { "" })
+                h.leg = .Rest
+                return .None
+            }
             let wrong = try { l.ready(mut h)?; "" } catch { Snag { why } => why.clone() }
             if !wrong.is_empty() {
                 if h.key.is_empty() { l.stage(mut h, .Broken, wrong); h.until = now + 60000; return .Some(60000) }
@@ -260,7 +271,7 @@ priv fn Live.ready(l: Live, mut h: Hand) needs { http.Client, std.sys.Clock, std
     try {
         std.sys.Fs.make_dir_all(l.den)?
         if !there(l.keep_at("")) { std.sys.Fs.create_dir_mode("${l.den}/data", 0o700u32)? }
-        if !there(l.bin()) { l.stage(mut h, .Fetching, ""); l.fetch()? }
+        if !there(l.bin()) { l.stage(mut h, .Fetching, ""); l.fetch()?; h.agreed = false }
         // One left over from a Strum that was cut off would keep the new one from starting.
         for go in 0..60u64 { if !l.signal(if go < 30 { 15i32 } else { 9i32 }) { break }; nap(std.time.millis(100)) }
         for name in ["ws.port", "ws.addr"] { if there(l.keep_at(name)) { std.sys.Fs.remove(l.keep_at(name))? } }

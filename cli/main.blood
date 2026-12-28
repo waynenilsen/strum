@@ -10,7 +10,7 @@ const HELP: str = "strum-cli: Strum without a screen
   put|post|delete PATH [JSON]
                             the same, to change something
   play [URI...]             play here, printing what happens and taking commands:
-                            key KEY, pause, resume, next, back, seek MS, loud 0-100, add URI,
+                            key KEY, fetch (yes to downloading Soloist), pause, resume, next, back, seek MS, loud 0-100, add URI,
                             shuffle, repeat, to SPEAKER (or here), again, not-now, quit
 
 STRUM_SPOTIFY=http://127.0.0.1:7777 uses strum-sim instead of Spotify.
@@ -131,6 +131,7 @@ priv fn play(l: strum.live.Live, args: Vec<str>) needs { std.sys.Net, std.sys.Fs
                 let n = std.num.parse_u64(rest) ?? 0
                 match w[0] {
                     "key" => { strum.live.hand(mut s, mut later, .Key(rest)); strum.live.hand(mut s, mut later, .UseKey) },
+                    "fetch" => strum.live.hand(mut s, mut later, .Fetch),
                     "pause" => if s.playing { strum.live.hand(mut s, mut later, .Toggle) },
                     "resume" => if !s.playing { strum.live.hand(mut s, mut later, .Toggle) },
                     "next" => strum.live.hand(mut s, mut later, .Next),
@@ -162,7 +163,8 @@ priv fn look(s: strum.State) -> str {
     let song = if s.song is .Some(x) { "${x.uri.replace("spotify:track:", "")} ${x.title}" } else { "-" }
     let how = if s.starting { "starting" } else if s.playing { "playing" } else { "stopped" }
     let gate = if s.gate is .Setup { " [setting up]" } else { "" }
+    let ask = if s.deck is .Asking { " download Soloist, Spotify’s closed-source player, from Spotify? About it: ${strum.SOLOIST_PAGE} Terms: ${strum.TERMS_PAGE} Type fetch, or not-now." } else { "" }
     let note = if s.deck_note.is_empty() { "" } else { " (${s.deck_note})" }
     let toast = if s.toast.is_empty() { "" } else { " \"${s.toast}\"" }
-    "${s.deck}${note}${gate} | ${if s.here { "here" } else { "on ${s.speaker}" }} | ${how} ${song} | ${(s.volume * 100.0f32 + 0.5f32).to_u64()}% shuffle ${s.shuffle} | ${s.queue.len()} follow${toast}"
+    "${s.deck}${ask}${note}${gate} | ${if s.here { "here" } else { "on ${s.speaker}" }} | ${how} ${song} | ${(s.volume * 100.0f32 + 0.5f32).to_u64()}% shuffle ${s.shuffle} | ${s.queue.len()} follow${toast}"
 }
