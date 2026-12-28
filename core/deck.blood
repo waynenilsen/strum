@@ -143,7 +143,15 @@ pub fn State.deck_says(mut s: State, body: str, wall: u64, mut cmds: ui.Cmds<Msg
         // While back and ahead are being tapped, the place is where the taps have got to.
         if !s.starting && !s.talk.tapping { s.base_ms = ms.to_u64(); s.at_ns = s.now_ns }
     }
-    if f.volume is .Some(pct) { if !s.settling && s.mine.hush is .None { s.volume = pct.to_f32() / 100.0 } }
+    if f.volume is .Some(pct) {
+        if !s.settling && s.mine.hush is .None {
+            if s.full && s.here {
+                // Turned down from another Spotify app, there would be nothing here to turn it up again.
+                s.volume = 1.0
+                if pct < 99.5 { tell_deck(mut s, deck_loud(100)) }
+            } else { s.volume = pct.to_f32() / 100.0 }
+        }
+    }
     if f.options is .Some(o) {
         if o.playback_speed is .Some(r) { if r > 0.1 { s.rate = r } }
         if !s.settling {

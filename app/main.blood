@@ -3,6 +3,11 @@ namespace strum.native
 
 @derive(Copy, Eq) priv enum Win { Main, Car }
 
+/// Strum as Spotify knows it. Every program that signs in this way carries such an ID: it is public, and there is no secret to it.
+const CLIENT: str = "090e6f80a56b4511b12ce61ed4e90c6e"
+/// The same in strum-sim.
+const SIM_CLIENT: str = "57a3e57a3e57a3e57a3e57a3e57a3e00"
+
 const HELP: str = "strum: an unofficial touch player for Spotify
 
   strum           open the window
@@ -13,6 +18,8 @@ const HELP: str = "strum: an unofficial touch player for Spotify
 There is only ever one Strum: started again, it opens the window in the one that's running.
 
 STRUM_SPOTIFY=http://127.0.0.1:7777 uses strum-sim instead of Spotify.
+STRUM_CLIENT=... signs in through a Spotify app of your own.
+STRUM_VOLUME=system plays at full level here, and leaves how loud it is to the system.
 "
 
 pub fn main() -> u8 {
@@ -28,9 +35,11 @@ pub fn main() -> u8 {
         if strum.live.knock(sim, word) || word == "car-off" { return 0 }
         let path = strum.live.session_path()
         let session = strum.live.read(path)
+        let full = (std.sys.Env.var("STRUM_VOLUME") ?? "") == "system"
+        if full { session.loud = .Some(100) }
         let code = provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: local, allow_private_ips: local }) } {
             try {
-                run(sim, path, session, word == "car")?
+                run(sim, path, session, word == "car", full)?
             } catch {
                 std.sys.IoError { path: p, .. } => { std.sys.Stdio.eprintln("strum: trouble with ${p}"); 1u8 },
             }
@@ -109,11 +118,11 @@ priv fn hang(mut covers: Map<str, strum.Cover>, mut sought: Map<str, bool>, all:
     }
 }
 
-priv fn run(sim: str, path: str, session: strum.live.Session, car: bool) -> u8
+priv fn run(sim: str, path: str, session: strum.live.Session, car: bool, full: bool) -> u8
     needs { http.Client, http.HostLookup, std.os.Libc, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
     let l = strum.live.Live.new(sim, path, strum.live.den_path(sim), session.clone())?
     defer l.close()
-    let s = strum.State { client: session.client.clone(), volume: (session.loud ?? 80).to_f32() / 100.0, gate: if session.on() { .Open } else { .Start }, phone_open: !car, car_open: car }
+    let s = strum.State { client: std.sys.Env.var("STRUM_CLIENT") ?? (if sim.is_empty() { CLIENT } else { SIM_CLIENT }), volume: (session.loud ?? 80).to_f32() / 100.0, full, gate: if session.on() { .Open } else { .Start }, phone_open: !car, car_open: car }
     // Before any thread starts, so that none of them is ended by a signal instead.
     let told = stops()?
     defer told.close() ?? ()

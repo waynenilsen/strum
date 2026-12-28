@@ -600,8 +600,10 @@ priv fn sheet(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
                     v.on_click(.Speaker(i))
                     v.describe(0, s.speakers[i].name)
                 } }
-                v.row("vol", ui.Box { h: .Fixed(60.0), align: .Center, justify: .Center }) { mut v =>
-                    slider(mut v, "v", "Volume", s.volume, cw - 56.0, false, { f => .Loud(f) }, { f => .SetLoud(f) })
+                if !(s.full && s.here) {
+                    v.row("vol", ui.Box { h: .Fixed(60.0), align: .Center, justify: .Center }) { mut v =>
+                        slider(mut v, "v", "Volume", s.volume, cw - 56.0, false, { f => .Loud(f) }, { f => .SetLoud(f) })
+                    }
                 }
             }
         }
@@ -772,9 +774,7 @@ priv fn gate(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
                     setup(mut v, s)
                 } else {
                     say(mut v, "t", "Sign in to Spotify", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
-                    prose(mut v, "m", "Playing needs Spotify Premium, and an app of your own at developer.spotify.com. Make one there, add this redirect address, then paste its Client ID here.", 16.0, rgb(DIM))
-                    entry(mut v, "back", "Redirect address", "http://127.0.0.1:8898/login", { move _ => .Wake })
-                    entry(mut v, "id", "Client ID", s.client, { move t => .Client(move t) })
+                    prose(mut v, "m", "Your browser opens, and you agree there. Playing needs Spotify Premium.", 16.0, rgb(DIM))
                     pill(mut v, "go", if s.gate is .Waiting { "Opening your browser…" } else { "Sign in with Spotify" }, true, .SignIn)
                 }
                 if !s.gate_note.is_empty() { prose(mut v, "note", s.gate_note, 15.0, rgb(ACCENT)) }
