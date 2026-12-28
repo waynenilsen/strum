@@ -1,0 +1,7 @@
+# What makepkg leaves beside the PKGBUILD.
+/src/
+/pkg/
+*.tar.gz
+*.zip
+*.pkg.tar.*
+/wgpu-native-*-LICENSE.*

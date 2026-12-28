@@ -29,6 +29,13 @@ blood build strum.native.main -o target/strum --release --opt s --lto thin
 sh share/install.sh        # to ~/.local
 ```
 
+On Arch and Omamobile, [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) builds a package, for x86_64 or aarch64. It brings
+its own Blood and wgpu-native, by checksum:
+
+```sh
+cd packaging/arch && makepkg -si
+```
+
 ## Signing in
 
 1. At [developer.spotify.com](https://developer.spotify.com/dashboard), create an app with the redirect URI
