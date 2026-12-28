@@ -52,6 +52,10 @@ echo "Playing, through a program standing in for Soloist"
 strum $short $hungarian
 until_said "Deck.Key"
 echo "key strum-sim-soloist-key" >&3
+until_said "Deck.Asking"
+expect "asked before fetching, with where to read about it" "Deck.Asking.*documentation/soloist.*spotify.com/terms" "$(cat log)"
+expect "nothing fetched before the answer" "none" "$(ls "$den/soloist" 2>/dev/null || echo none)"
+echo fetch >&3
 until_said "Deck.Pairing"
 expect "fetched and started" "Deck.Pairing" "$(cat log)"
 expect "the key is private to this user" "^-rw-------" "$(ls -l "$den/data/credentials/api_key")"
@@ -71,8 +75,12 @@ leave; sleep 0.3
 expect "leaving takes it down too" "gone" "$(grep '(soloist) [^Z]' /proc/$running/stat 2>/dev/null || echo gone)"
 sim fault soloist-expired 1
 strum $hungarian
+until_said "Deck.Asking"
+expect "a build that has run out is asked about" "Deck.Asking.*documentation/soloist.*spotify.com/terms.*expired" "$(cat log)"
+expect "and gone until there's an answer" "none" "$(ls "$den/soloist" 2>/dev/null || echo none)"
+echo fetch >&3
 until_said "here | playing"
-expect "a build that has run out is replaced" "Deck.Fetching.*here | playing" "$(tr '\n' ' ' <log)"
+expect "and then replaced" "Deck.Fetching.*here | playing" "$(tr '\n' ' ' <log)"
 kill -9 $cli; wait $cli 2>/dev/null; exec 3>&-
 strum $hungarian
 until_said "here | playing"

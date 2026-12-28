@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Wayne Nilsen <waynenilsen@gmail.com>
+#
+# Builds a pinned commit of Strum with the compiler and the wgpu-native listed
+# below, both checked by makepkg. No script from the network is run. prepare()
+# also fetches Blood's own packages (http, tls, SQLite), which package.lock pins
+# by commit and BLAKE3 hash and Blood checks.
+#
+# Spotify's Soloist isn't in the package. Strum asks before it downloads it.
+#
+# A new pin: set _commit and pkgver, then run updpkgsums.
+pkgname=strum
+_commit=a780c63d48fb39677587742148c3bbde10ceae9a
+pkgver=0.0.0.r20261228.a780c63
+pkgrel=1
+_blood=0.0.21
+_wgpu=v29.0.1.1
+pkgdesc="Unofficial touch-first Spotify player for Linux"
+arch=(aarch64 x86_64)
+url="https://github.com/waynenilsen/strum"
+# Strum, Blood and its packages are MIT. libwgpu_native.so is MIT or Apache-2.0.
+license=('MIT' 'Apache-2.0')
+depends=(
+  dbus
+  fontconfig
+  freetype2
+  glibc
+  harfbuzz
+  hicolor-icon-theme
+  libxcb
+  libxkbcommon
+  vulkan-icd-loader
+  wayland
+)
+makedepends=(
+  clang
+  git
+  pkgconf
+)
+optdepends=(
+  'pipewire: sound from Soloist'
+  'vulkan-driver: drawing on the graphics card'
+  'xdg-utils: open the Spotify sign-in page in a browser'
+)
+options=('!debug' '!lto' '!strip')
+# The wgpu-native archives come without its license texts, so those are from the same tag.
+source=(
+  "$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+  "wgpu-native-$_wgpu-LICENSE.APACHE::https://raw.githubusercontent.com/gfx-rs/wgpu-native/$_wgpu/LICENSE.APACHE"
+  "wgpu-native-$_wgpu-LICENSE.MIT::https://raw.githubusercontent.com/gfx-rs/wgpu-native/$_wgpu/LICENSE.MIT"
+)
+source_aarch64=(
+  "https://github.com/anomalyco/blood/releases/download/v$_blood/blood-$_blood-linux-arm64.tar.gz"
+  "wgpu-native-$_wgpu-aarch64.zip::https://github.com/gfx-rs/wgpu-native/releases/download/$_wgpu/wgpu-linux-aarch64-release.zip"
+)
+source_x86_64=(
+  "https://github.com/anomalyco/blood/releases/download/v$_blood/blood-$_blood-linux-x86_64.tar.gz"
+  "wgpu-native-$_wgpu-x86_64.zip::https://github.com/gfx-rs/wgpu-native/releases/download/$_wgpu/wgpu-linux-x86_64-release.zip"
+)
+# Neither archive has a folder of its own, so prepare() unpacks each into one.
+noextract=(
+  "blood-$_blood-linux-arm64.tar.gz"
+  "blood-$_blood-linux-x86_64.tar.gz"
+  "wgpu-native-$_wgpu-aarch64.zip"
+  "wgpu-native-$_wgpu-x86_64.zip"
+)
+sha256sums=('2ee37a46f2fb5692bd78988d652c5008e462449bad1d59fd1c28d13415413ea2'
+            'a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9'
+            'c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4')
+sha256sums_aarch64=('6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870'
+                    '015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a')
+sha256sums_x86_64=('d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c'
+                   '95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a')
+
+# Always the compiler from the source array, whatever is on PATH. The two
+# variables keep it from handing over to a toolchain in ~/.blood.
+_run_blood() {
+  BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 \
+    BLOOD_CACHE_DIR="$srcdir/blood-cache" BLOOD_PKG_CACHE="$srcdir/blood-packages" \
+    "$srcdir/blood-$_blood/blood" "$@"
+}
+
+prepare() {
+  local blood_arch=$CARCH
+  [[ $CARCH == aarch64 ]] && blood_arch=arm64
+
+  rm -rf "blood-$_blood" wgpu-native
+  mkdir "blood-$_blood" wgpu-native
+  bsdtar -xf "blood-$_blood-linux-$blood_arch.tar.gz" -C "blood-$_blood"
+  bsdtar -xf "wgpu-native-$_wgpu-$CARCH.zip" -C wgpu-native
+
+  cat > wgpu-cc <<EOF
+#!/bin/sh
+exec clang -DUI_LINUX_HAS_WGPU=1 "-I$srcdir/wgpu-native/include" "-L$srcdir/wgpu-native/lib" -Wl,-rpath,/usr/lib/strum "\$@"
+EOF
+  chmod +x wgpu-cc
+
+  cd "$pkgname-$_commit"
+  _run_blood pkg fetch
+}
+
+build() {
+  cd "$pkgname-$_commit"
+  mkdir -p target
+  BLOOD_CC="$srcdir/wgpu-cc" _run_blood build strum.native.main -o target/strum --release --opt s --lto thin
+}
+
+check() {
+  cd "$pkgname-$_commit"
+  # Without wgpu-cc: the tests draw nothing, and would look for libwgpu_native.so
+  # in /usr/lib/strum, where it isn't yet.
+  _run_blood test core diary live sim
+}
+
+package() {
+  cd "$pkgname-$_commit"
+  install -Dm755 target/strum "$pkgdir/usr/bin/strum"
+  install -Dm755 "$srcdir/wgpu-native/lib/libwgpu_native.so" "$pkgdir/usr/lib/strum/libwgpu_native.so"
+  install -Dm644 share/strum.desktop "$pkgdir/usr/share/applications/strum.desktop"
+  install -Dm644 share/strum.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/strum.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+
+  local licenses="$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 LICENSE "$licenses/LICENSE"
+  install -Dm644 pkg/ui/LICENSE "$licenses/pkg-ui.LICENSE"
+  install -Dm644 pkg/abi/LICENSE "$licenses/pkg-abi.LICENSE"
+  install -Dm644 "$srcdir/wgpu-native-$_wgpu-LICENSE.APACHE" "$licenses/libwgpu_native.LICENSE.APACHE"
+  install -Dm644 "$srcdir/wgpu-native-$_wgpu-LICENSE.MIT" "$licenses/libwgpu_native.LICENSE.MIT"
+  # Blood's standard library is compiled into the program.
+  install -Dm644 "$srcdir/blood-$_blood/LICENSE" "$licenses/blood.LICENSE"
+  install -Dm644 "$srcdir/blood-$_blood/THIRD-PARTY-NOTICES.md" "$licenses/blood.THIRD-PARTY-NOTICES.md"
+  install -Dm644 "$srcdir/blood-$_blood/UNICODE-LICENSE.txt" "$licenses/blood.UNICODE-LICENSE.txt"
+}

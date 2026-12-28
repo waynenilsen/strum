@@ -32,6 +32,8 @@ pub enum Order {
     Say(str)
     /// The key it plays by.
     Key(str)
+    /// Yes to fetching Soloist, this once.
+    Fetch
     /// Try again to get it going.
     Again
     /// Sign in through the Spotify app `client`.
@@ -67,8 +69,8 @@ pub enum Heard {
     Unplugged
 }
 
-/// How far Soloist has got: it needs a key, then to be fetched, then to be picked once in a Spotify app.
-@derive(Copy, Eq, Show) pub enum Deck { Off, Key, Fetching, Starting, Pairing, Ready, Broken }
+/// How far Soloist has got: it needs a key, then a yes to fetching it, then to be fetched, then to be picked once in a Spotify app.
+@derive(Copy, Eq, Show) pub enum Deck { Off, Key, Asking, Fetching, Starting, Pairing, Ready, Broken }
 
 /// Where signing in has got to, or setting up to play here.
 @derive(Copy, Eq) pub enum Gate { Open, Start, Waiting, Setup }
@@ -125,6 +127,10 @@ pub enum Msg {
     Cancel
     /// The page Soloist keys come from.
     KeyPage
+    /// Yes to fetching Soloist, and what to read before saying so: Spotify's page about it, and its terms.
+    Fetch
+    SoloistPage
+    TermsPage
     Second
     Poll
     Wake

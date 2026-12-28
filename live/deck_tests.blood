@@ -14,6 +14,8 @@ fn paired(w: view std.sync.Shared<std.sync.Mutex<World>>) -> Rig needs { http.Cl
     let r = begun(w)?
     r.does(.Key(strum.sim.KEY))
     r.does(.UseKey)
+    r.run(w, 500)
+    r.does(.Fetch)
     r.run(w, 1500)
     pick(w)
     r.run(w, 1000)
@@ -64,8 +66,14 @@ test "from nothing to music: the key, the download, being picked, playing" {
         assert r.s.gate is .Setup && sounding(w) == "silent"
         r.does(.Key(strum.sim.KEY))
         r.does(.UseKey)
+        r.run(w, 5000)
+        // Nothing of Spotify's is fetched before the answer, however long that takes.
+        assert r.s.deck is .Asking && r.s.gate is .Setup && r.s.deck_note.is_empty()
+        assert asked(w, "soloist_release") == 0 && !there(r.l.bin())
+        r.does(.Fetch)
         r.run(w, 2000)
-        assert r.story() == "Key, Fetching, Starting, Pairing"
+        assert r.story() == "Key, Asking, Fetching, Starting, Pairing"
+        assert asked(w, "soloist_release") == 1
         pick(w)
         r.run(w, 2000)
         // The song that was asked for before any of it starts by itself.
@@ -133,6 +141,8 @@ test "a key that's refused is asked for again" {
         defer r.close()
         r.does(.Key("wrong-key"))
         r.does(.UseKey)
+        r.run(w, 500)
+        r.does(.Fetch)
         r.run(w, 1500)
         pick(w)
         r.run(w, 3000)
@@ -153,9 +163,13 @@ test "a download that fails, breaks off or arrives damaged can be tried again" {
         let r = begun(w)?
         defer r.close()
         r.does(.Key(strum.sim.KEY))
+        r.does(.UseKey)
+        r.run(w, 500)
+        let first = true
         for bad in ["soloist-gone", "soloist-cut", "soloist-damaged"] {
             fault(w, bad)
-            r.does(.UseKey)
+            // One yes is good until Soloist is here.
+            if first { r.does(.Fetch); first = false } else { r.does(.UseKey) }
             r.run(w, 500)
             assert r.s.deck is .Key && !r.s.deck_note.is_empty()
             assert !there(r.l.bin())
@@ -165,7 +179,26 @@ test "a download that fails, breaks off or arrives damaged can be tried again" {
         assert r.s.deck is .Pairing
     }
 }
-test "a build that has run out is replaced by itself" {
+test "put off, Soloist isn't fetched until it's agreed to" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = begun(w)?
+        defer r.close()
+        r.does(.Key(strum.sim.KEY))
+        r.does(.UseKey)
+        r.run(w, 500)
+        r.does(.Cancel)
+        r.run(w, 120000)
+        assert r.s.gate is .Open && asked(w, "soloist_release") == 0
+        // The key typed before is still good.
+        r.does(.Setup)
+        r.does(.Fetch)
+        r.run(w, 1500)
+        assert r.s.deck is .Pairing && asked(w, "soloist_release") == 1
+    }
+}
+test "a build that has run out is replaced once that's agreed to" {
     let w = new_world()
     defer end(move w)
     provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
@@ -176,9 +209,42 @@ test "a build that has run out is replaced by itself" {
         fault(w, "soloist-expired")
         let again = begun(w)?
         defer again.close()
+        again.run(w, 120000)
+        assert again.s.deck is .Asking && again.s.gate is .Setup && again.s.deck_note.contains("expired")
+        assert asked(w, "soloist_release") == 1 && !there(again.l.bin())
+        // Two yeses at once are one, and leave none over for the next time.
+        again.l.fetch_it()
+        again.does(.Fetch)
         again.run(w, 1500)
-        assert again.s.deck is .Ready && again.story() == "Starting, Fetching, Starting"
-        assert asked(w, "soloist_release") == 2
+        assert again.s.deck is .Ready && asked(w, "soloist_release") == 2
+        again.l.fetch_it()
+        again.run(w, 500)
+        fault(w, "soloist-expired")
+        fault(w, "soloist-crash")
+        again.run(w, 5000)
+        assert again.s.deck is .Asking && asked(w, "soloist_release") == 2
+    }
+}
+test "asked about an expired build and closed, Strum asks again when it's opened" {
+    let w = new_world()
+    defer end(move w)
+    provide { Mock, FakeUnix(w), FakeNet(w), FakePoll(w), http.Client.Stub(http.ClientStubConfig.empty()), FakeWeb(w), FakeProcess(w) } {
+        let r = paired(w)?
+        r.l.silence()
+        let _ = r.turn(w)
+        r.close()
+        fault(w, "soloist-expired")
+        let second = begun(w)?
+        second.run(w, 1000)
+        second.close()
+        let third = begun(w)?
+        defer third.close()
+        third.run(w, 1000)
+        assert third.story().starts_with("Asking") && third.s.deck_note.contains("expired")
+        assert asked(w, "soloist_release") == 1
+        third.does(.Fetch)
+        third.run(w, 1500)
+        assert third.s.deck is .Ready && asked(w, "soloist_release") == 2
     }
 }
 test "it comes back after a crash, and says so when it can't" {

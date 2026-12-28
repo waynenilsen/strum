@@ -3,7 +3,7 @@ namespace strum.native
 
 @derive(Copy, Eq) priv enum Win { Main, Car }
 
-const HELP: str = "strum: a touch player for Spotify
+const HELP: str = "strum: an unofficial touch player for Spotify
 
   strum           open the window
   strum --car     open the car screen, a window of its own called Strum Car

@@ -38,9 +38,10 @@ struct Desk {
     renewing: bool = false
     /// The sign-in attempt that counts; older ones give up.
     attempt: u64 = 0
-    /// Commands for Soloist, a new key for it, another try, and forgetting the account it plays for.
+    /// Commands for Soloist, a new key for it, a yes to fetching it, another try, and forgetting the account it plays for.
     words: Vec<str> = []
     key: str = ""
+    fetch: bool = false
     again: bool = false
     forget: bool = false
     /// Soloist has stopped, with this exit code.
@@ -145,6 +146,8 @@ pub fn Live.ask(l: Live, move j: Job) { let _ = l.jobs.send(move j) }
 pub fn Live.say(l: Live, move word: str) needs { std.sys.Net } { l.desk.with { mut d => d.words.push(move word) }; l.air.ring() }
 /// Plays by this key from now on.
 pub fn Live.use_key(l: Live, key: str) needs { std.sys.Net } { l.desk.with { mut d => d.key = key.clone() }; l.air.ring() }
+/// Soloist may be fetched, now that it has been asked.
+pub fn Live.fetch_it(l: Live) needs { std.sys.Net } { l.desk.with { mut d => d.fetch = true }; l.air.ring() }
 pub fn Live.again(l: Live) needs { std.sys.Net } { l.desk.with { mut d => d.again = true }; l.air.ring() }
 /// Starts signing in; what comes of it is news.
 pub fn Live.begin(l: Live, client: str) { l.give_up(); let _ = l.doors.send(client.clone()) }

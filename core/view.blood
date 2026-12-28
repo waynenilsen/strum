@@ -783,7 +783,7 @@ priv fn gate(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
     }
 }
 
-/// Getting this computer to play: a key, a download, and being picked once in a Spotify app.
+/// Getting this computer to play: a key, a yes to the download, the download, and being picked once in a Spotify app.
 priv fn setup(mut v: ui.View<Msg>, s: State) {
     match s.deck {
         .Key => {
@@ -793,6 +793,16 @@ priv fn setup(mut v: ui.View<Msg>, s: State) {
             prose(mut v, "where", "developer.spotify.com/dashboard/soloist", 14.0, rgb(DIM))
             entry(mut v, "key", "Soloist key", s.key, { move t => .Key(move t) })
             pill(mut v, "go", "Use this key", true, .UseKey)
+            pill(mut v, "x", "Not now", false, .Cancel)
+        }
+        .Asking => {
+            say(mut v, "t", "Download Soloist from Spotify?", 22.0, ui.FACE_SEMIBOLD, rgb(INK))
+            prose(mut v, "m", "Soloist is Spotify’s own player, and closed source. Strum is unofficial and doesn’t include it. If you agree, Strum downloads about 15 MB straight from Spotify and runs it on this computer. Spotify’s terms apply to it.", 16.0, rgb(DIM))
+            pill(mut v, "about", "Read about Soloist", false, .SoloistPage)
+            prose(mut v, "where", SOLOIST_PAGE.replace("https://", ""), 14.0, rgb(DIM))
+            pill(mut v, "terms", "Read Spotify’s terms", false, .TermsPage)
+            prose(mut v, "where2", TERMS_PAGE.replace("https://", ""), 14.0, rgb(DIM))
+            pill(mut v, "go", "Download Soloist", true, .Fetch)
             pill(mut v, "x", "Not now", false, .Cancel)
         }
         .Pairing => {
@@ -808,7 +818,7 @@ priv fn setup(mut v: ui.View<Msg>, s: State) {
         }
         _ => {
             say(mut v, "t", if s.deck is .Fetching { "Getting Spotify’s player" } else { "Starting Spotify’s player" }, 22.0, ui.FACE_SEMIBOLD, rgb(INK))
-            prose(mut v, "m", "It comes straight from Spotify, about 15 MB, and only once in a while.", 16.0, rgb(DIM))
+            if s.deck is .Fetching { prose(mut v, "m", "It comes straight from Spotify, about 15 MB.", 16.0, rgb(DIM)) }
             pill(mut v, "x", "Not now", false, .Cancel)
         }
     }

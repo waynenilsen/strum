@@ -12,6 +12,7 @@ pub fn Live.carry_out(l: Live, mut s: strum.State, mut due: Dues) needs { std.sy
         match o {
             .Say(word) => l.say(word.clone())
             .Key(key) => l.use_key(key)
+            .Fetch => l.fetch_it()
             .Again => l.again()
             .SignIn(client) => l.begin(client)
             .Cancel => l.give_up()

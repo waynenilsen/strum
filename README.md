@@ -1,10 +1,11 @@
 # Strum
 
-A touch-first Spotify player for Linux, written in [Blood](https://github.com/anomalyco/blood). It's one native
+An unofficial touch-first Spotify player for Linux, written in [Blood](https://github.com/anomalyco/blood). It's one native
 program of about 10 MB: open the window at any size, press play, and the sound comes from that computer.
+Strum isn't made, endorsed or supported by Spotify.
 
 The sound is made by [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player without a
-screen, which Strum fetches from Spotify, starts, drives and stops. Everything else is Blood and its own standard, `http`
+screen, which Strum fetches from Spotify once you agree, starts, drives and stops. Everything else is Blood and its own standard, `http`
 and `ui` packages, with no other libraries.
 What you play is remembered in Blood's own SQLite.
 
@@ -21,11 +22,18 @@ What you play is remembered in Blood's own SQLite.
 
 ## Building and installing
 
-Needs Blood 0.0.21, wgpu-native v29, FreeType, HarfBuzz, Fontconfig, Wayland, XCB and xkbcommon.
+Needs Blood 0.0.21, clang 19 or newer, wgpu-native v29, FreeType, HarfBuzz, Fontconfig, Wayland, XCB and xkbcommon.
 
 ```sh
 blood build strum.native.main -o target/strum --release --opt s --lto thin
 sh share/install.sh        # to ~/.local
+```
+
+On Arch and Omamobile, [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) builds a package, for x86_64 or aarch64. It brings
+its own Blood and wgpu-native, by checksum:
+
+```sh
+cd packaging/arch && makepkg -si
 ```
 
 ## Signing in
@@ -38,14 +46,15 @@ sh share/install.sh        # to ~/.local
 ### Playing on this computer, once
 
 1. Strum asks for a Soloist key: "Open Spotify's page", create one there, and paste it.
-2. Strum fetches Soloist (about 15 MB) and starts it.
+2. Strum asks before it downloads Soloist (about 15 MB), with links to [Spotify's page about it](https://developer.spotify.com/documentation/soloist)
+   and [Spotify's terms](https://developer.spotify.com/terms). Agree, and it's fetched from Spotify and started.
 3. In Spotify on a phone or laptop on the same Wi-Fi, play something and choose "Strum" in the list of devices.
 
 While Strum plays songs that aren't in an album or a playlist (Liked Songs, a search, a podcast), Spotify's own apps grey out
 the other devices. Pause for five seconds and they can be picked again, or choose the speaker in Strum.
 
 Soloist, its key and its cache (500 MB at most) are in `~/.local/share/strum`. It wants glibc 2.38 or newer. Each build
-of it works for 90 days; Strum fetches the next one by itself.
+of it works for 90 days; after that Strum asks again before it fetches the next one.
 
 The sign-in is kept in `~/.config/strum/session.json`, readable only by you. "Sign out of Spotify", at the end of the Library, forgets it and the key.
 
@@ -166,6 +175,10 @@ Accounts: `demo`, `free` (no Premium) and `outsider` (not on the app's list), ea
 - Upstream Blood ignores touchscreens on Wayland. `pkg/ui/linux/touch_linux.c` adds them: a tap taps, a vertical drag
   scrolls and flings, a sideways drag reaches the control under it. It compiles but hasn't been run on a touchscreen.
 - Web playlists you don't own may be closed to your app; that's Spotify's rule for new apps.
+
+## License
+
+MIT, see [`LICENSE`](LICENSE). `pkg` has licenses of its own, also MIT. Soloist is Spotify's, under Spotify's terms.
 
 ## Credits
 

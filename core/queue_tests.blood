@@ -16,7 +16,7 @@ priv fn queue(s: State) -> str { let o = ""; for x in s.queue { o = "${o}${x.uri
 priv fn told(mut s: State) -> str {
     let o = ""
     for x in std.mem.take(mut s.orders) {
-        let w = match x { .Say(t) => t.replace("\"type\":\"command\",\"command\":", "").replace("\"", ""), .Key(k) => "key ${k}", .Again => "again", .SignIn(c) => "signin ${c}", .Cancel => "cancel", .Page(u) => "page ${u}", .SignOut => "signout", .Note(_) => "" }
+        let w = match x { .Say(t) => t.replace("\"type\":\"command\",\"command\":", "").replace("\"", ""), .Key(k) => "key ${k}", .Fetch => "fetch", .Again => "again", .SignIn(c) => "signin ${c}", .Cancel => "cancel", .Page(u) => "page ${u}", .SignOut => "signout", .Note(_) => "" }
         o = "${o}${w}"
     }
     o
@@ -384,6 +384,13 @@ test "the first song leads through setting up, and then starts by itself" {
     assert !s.gate_note.is_empty() && told(mut s).is_empty()
     tap(mut s, .Key(" 0123456789abcdef\n")); tap(mut s, .UseKey)
     assert told(mut s) == "key 0123456789abcdef"
+    heard(mut s, .Deck { at: .Asking, note: "" })
+    assert s.gate == Gate.Setup && told(mut s).is_empty()
+    tap(mut s, .SoloistPage); tap(mut s, .TermsPage)
+    assert told(mut s) == "page https://developer.spotify.com/documentation/soloistpage https://developer.spotify.com/terms" && s.deck == Deck.Asking
+    // Tapped twice, it's one yes.
+    tap(mut s, .Fetch); tap(mut s, .Fetch)
+    assert told(mut s) == "fetch"
     for at in [Deck.Fetching, Deck.Starting] { heard(mut s, .Deck { at, note: "" }) }
     heard(mut s, .Me("me"))
     says(mut s, r#"{"type":"auth_state","logged_in":false,"is_active":false,"device_name":"Strum"}"#)
@@ -405,6 +412,24 @@ test "a key turned down says why instead of going round" {
     // Putting it off isn't being asked again until something is to play.
     heard(mut s, .Deck { at: .Key, note: "" })
     assert s.gate == Gate.Open
+}
+
+test "a build that has run out is asked about at once, but not over another speaker" {
+    let s = five()
+    s.sheet = .Queue
+    heard(mut s, .Deck { at: .Asking, note: "It has expired." })
+    assert s.gate == Gate.Setup && s.sheet == Sheet.None && !s.deck_note.is_empty()
+    tap(mut s, .Cancel)
+    assert s.gate == Gate.Open && told(mut s).is_empty()
+    // Put off, it's asked again when something is to play here, which then goes on by itself.
+    tap(mut s, .Play(.Top, 1))
+    assert s.gate == Gate.Setup && s.pending is .Some(_)
+    tap(mut s, .Fetch)
+    assert told(mut s) == "fetch"
+    let far = five()
+    far.here = false
+    heard(mut far, .Deck { at: .Asking, note: "" })
+    assert far.gate == Gate.Open
 }
 
 test "a computer Spotify hasn't noticed yet is asked for again, but not for ever" {
